@@ -1,26 +1,152 @@
 const {launchWorkbench}=require('./electron-e2e.cjs');
+const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
 const core=require('../project.cjs');
-const {decodePng}=require('../tools/codec.cjs');
+const {createLocaleState}=require('../locales.cjs');
+const {decode}=require('../texture-project.cjs');
+const {encodePng}=require('../tools/codec.cjs');
+const Zip=require('adm-zip');
 
-async function main(){
+test('基岩模板来源读取中切库，返回后能显示归档模板', {timeout:30000},async context=>{
+  const profile=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-bedrock-gallery-'));
+  const app=await launchWorkbench(profile,undefined,{sourceApp:true,offline:true});
+  context.after(async()=>{await app.close();await fs.rm(profile,{recursive:true,force:true});});
+  await app.evaluate(({ipcMain})=>{
+    const ref={sourceId:'Mojang/bedrock-samples',edition:'bedrock',distribution:'bedrock',gameVersion:'1.21.60',
+      channel:'release',revision:'a'.repeat(40),digest:'b'.repeat(64)};
+    const selected={ref,cached:true,root:'resource_pack',roots:['resource_pack']};
+    const neteaseRef={...ref,sourceId:'netease-configured',distribution:'netease',revision:'netease',gameVersion:'1.21.50'};
+    const sourceRead=Promise.withResolvers();
+    const sourceStarted=Promise.withResolvers();
+    globalThis.releaseBedrockGallery=sourceRead.resolve;
+    globalThis.bedrockGalleryReading=sourceStarted.promise;
+    for(const channel of ['workbench','workbench:models']){
+      const original=ipcMain._invokeHandlers.get(channel);
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel,async(event,action,...args)=>{
+        if(action==='source:catalog'&&args[0]?.edition==='bedrock')return {ok:true,value:{versions:[selected]}};
+        if(action==='source:catalog'&&args[0]?.edition==='netease')return {ok:true,value:{versions:[{
+          ref:neteaseRef,cached:true,downloadable:false,
+        }]}};
+        if(action==='source:archive'&&args[0]?.ref?.revision===ref.revision){
+          sourceStarted.resolve();
+          await sourceRead.promise;
+          return {ok:true,value:selected};
+        }
+        if(action==='listArchiveTemplates'&&args[0]?.ref?.revision===ref.revision){
+          return {ok:true,value:[{kind:'block',familyId:'fixture_rock',key:'models/block/fixture.geo.json',label:'Fixture Rock'}]};
+        }
+        if(action==='listArchiveTemplates'&&args[0]?.ref?.revision===neteaseRef.revision){
+          return {ok:true,value:[{kind:'item',familyId:'fixture_badge',key:'models/item/badge.geo.json',label:'Fixture Badge'}]};
+        }
+        return original(event,action,...args);
+      });
+    }
+  });
+  const page=await app.firstWindow();
+  page.setDefaultTimeout(6000);
+  await page.locator('#home-entity-presets').click();
+  assert.equal(await page.locator('#creator-template-kind-filter button').count(),5);
+  assert.equal(await page.locator('[data-creator-edition="netease"]').count(),1);
+  const java=page.locator('[data-creator-edition="java"]'),bedrock=page.locator('[data-creator-edition="bedrock"]');
+  await bedrock.click();
+  await app.evaluate(()=>globalThis.bedrockGalleryReading);
+  assert.equal(await page.locator('#creator-template-sources select').first().isDisabled(),true);
+  await java.click();
+  await bedrock.click();
+  await app.evaluate(()=>globalThis.releaseBedrockGallery());
+  const rock=page.locator('#creator-preset-grid [data-family="fixture_rock"]');
+  await rock.click();
+  await page.locator('#creator-template-kind-filter [data-kind="item"]').click();
+  assert.equal(await rock.count(),0);
+  assert.equal(await page.locator('#creator-template-heading').isHidden(),true);
+  await page.locator('#creator-template-kind-filter [data-kind="block"]').click();
+  assert.equal(await rock.getAttribute('aria-pressed'),'true');
+  await page.locator('#creator-template-kind-filter [data-kind=""]').click();
+  await page.locator('[data-creator-edition="netease"]').click();
+  await page.locator('#creator-preset-grid [data-family="fixture_badge"]').click();
+  await bedrock.click();
+  assert.equal(await rock.getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#creator-template-sources select').first().isEnabled(),true);
+});
+
+test('网易来源管理比较时传递已保存引用及本轮增量所选根', {timeout:30000},async context=>{
+  const profile=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-netease-source-center-'));
+  const app=await launchWorkbench(profile,undefined,{sourceApp:true,offline:true});
+  context.after(async()=>{await app.close();await fs.rm(profile,{recursive:true,force:true});});
+  await app.evaluate(({ipcMain})=>{
+    const ref={edition:'bedrock',sourceId:'netease-configured',distribution:'netease',gameVersion:'1.21.50',
+      revision:'saved',digest:'a'.repeat(64),channel:'release'};
+    const preview={...ref,sourceId:'Mojang/bedrock-samples',distribution:'bedrock',gameVersion:'1.21.80.20',
+      revision:'preview',channel:'preview'};
+    const layer={...ref,sourceId:'fixture.zip',distribution:'local',revision:'delta',channel:'local'};
+    const original=ipcMain._invokeHandlers.get('workbench');
+    ipcMain.removeHandler('workbench');
+    ipcMain.handle('workbench',async(event,action,...args)=>{
+      if(action==='source:catalog'&&['netease','bedrock'].includes(args[0]?.edition)){
+        const source=args[0].edition==='netease'?ref:preview;
+        return {ok:true,value:{versions:[{ref:source,cached:true,downloadable:false}]}};
+      }
+      if(action==='source:pickArchive')return {ok:true,value:{ref:layer,roots:['first','second'],reason:'select-root'}};
+      if(action==='source:archive')return {ok:true,value:{ref:layer,root:args[0].root,reason:null}};
+      if(action==='source:neteaseDiff'){
+        globalThis.lastNeteaseComparison=args[0];
+        return {ok:true,value:{neteaseToRelease:[],releaseToPreview:[]}};
+      }
+      return original(event,action,...args);
+    });
+  });
+  const page=await app.firstWindow();
+  await page.locator('#settings').click();
+  await page.locator('#nav-clients').click();
+  await page.locator('[data-settings-source-edition="netease"]').click();
+  await page.locator('#version-source-list').selectOption('0');
+  await page.locator('#version-source-preview').selectOption('0');
+  await page.locator('#version-source-add-layer').click();
+  await page.locator('#version-source-layer-root').selectOption('second');
+  await page.locator('#version-source-layer-root-field').waitFor({state:'hidden'});
+  await page.locator('#version-source-compare').click();
+  await page.locator('#version-source-first-diff ul').waitFor({state:'attached'});
+  const comparison=await app.evaluate(()=>globalThis.lastNeteaseComparison);
+  assert.equal(comparison.neteaseSource.revision,'saved');
+  assert.equal(comparison.baseBedrock,undefined);
+  assert.deepEqual(comparison.deltaLayers.map(({root})=>root),['second']);
+});
+
+test('源码工作台独立创作、项目笔记和变体定位', {timeout:90000},async()=>{
   const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-standalone-'));
   let app;
   try{
-    const profile=path.join(fixture,'profile'),pack=path.join(fixture,'pack'),file=path.join(fixture,'Local sample.png');
+    const profile=path.join(fixture,'profile'),pack=path.join(fixture,'pack'),file=path.join(fixture,'Local sample.rpmtex');
     await fs.mkdir(profile);
+    await createLocaleState(profile).setActive('zh-CN');
     await core.create({root:pack,name:'Fixture',version:'1.21.3'});
     const language=path.join(pack,await core.resolveDir(pack,'resources'),'assets','fixture','lang');
     await fs.mkdir(language,{recursive:true});
     await fs.writeFile(path.join(language,'zh_cn.json'),JSON.stringify({'fixture.sample':'Plain'}));
-    app=await launchWorkbench(profile);
+    app=await launchWorkbench(profile,undefined,{sourceApp:true,offline:true});
     const page=await app.firstWindow(),click=id=>page.locator(`#${id}`).click();
     page.setDefaultTimeout(6000);
     await page.locator('#landing').waitFor();
     assert.equal(await page.locator('#mode-mc-lang').isHidden(),true);
+    const templatePath=path.join(fixture,'templates.jar');
+    const templateKey='assets/minecraft/textures/block/preview.png';
+    const modelKey='assets/minecraft/models/block/preview.json';
+    const template=new Zip();
+    template.addFile(templateKey,encodePng(3,5,new Uint8Array(3*5*4)));
+    template.addFile(modelKey,Buffer.from(JSON.stringify({
+      textures:{all:'minecraft:block/preview'},
+      elements:[{from:[0,0,0],to:[16,16,16],faces:{north:{texture:'#all'}}}],
+    })));
+    template.writeZip(templatePath);
+    const otherVersion='1.21.4';
+    await core.addVersion(pack,otherVersion,core.versions[otherVersion]);
+    await core.switchVersion(pack,otherVersion);
+    await core.saveTexture(pack,templateKey,encodePng(1,1,new Uint8Array(4)));
+    await core.switchVersion(pack,'1.21.3');
     await click('mode-tools');
     assert.equal(await page.locator('#tool-target-dir').inputValue(),'');
     assert.equal(await page.locator('#tool-preview-btn').isDisabled(),true);
@@ -28,23 +154,162 @@ async function main(){
     await click('tool-pick-dir');
     await page.waitForFunction(()=>!document.getElementById('tool-preview-btn').disabled);
     assert.equal(await page.locator('#tool-target-dir').inputValue(),fixture);
-    await click('mode-draw');
-    await click('wb-empty-new');
+    await click('home');
+    await click('home-new-texture');
     assert.equal(await page.locator('#nt-dir').isHidden(),true);
+    await page.locator('#nt-mode').selectOption('template');
+    await app.evaluate(({dialog},filePath)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[filePath]});},templatePath);
+    await click('nt-template-pick');
+    await page.getByText('3 × 5 px',{exact:true}).waitFor();
+    await page.locator('#nt-template-scale').selectOption('0.5');
+    await page.getByText('2 × 3 px',{exact:true}).waitFor();
+    const archivedModel=await page.evaluate(async key=>{
+      const archive=await window.studio['source:pickArchive']({edition:'java'});
+      if(!archive.ok||!archive.value)return archive;
+      const {ref,root:archiveRoot}=archive.value;
+      const catalog=await window.workbench.models.listArchiveTemplates({ref,archiveRoot});
+      if(!catalog.ok||!catalog.value.some(item=>item.key===key))return catalog;
+      return window.workbench.models.open({mode:'archive-template',ref,archiveRoot,key,scale:2,sampling:'nearest'});
+    },modelKey);
+    assert.equal(archivedModel.ok,true);
+    assert.equal(archivedModel.value.slotSurfaces[0].width,6);
+    const modelFolder=path.join(fixture,'standalone-model');
+    await fs.mkdir(modelFolder);
+    await app.evaluate(({dialog},folder)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});},modelFolder);
+    const savedModel=await page.evaluate(async ({sessionId,rev,ir,entry})=>window.workbench.models.saveAs({
+      sessionId,expectedRev:rev,ir,entry,targetKind:'project',
+    }),archivedModel.value);
+    assert.equal(savedModel.ok,true);
+    const modelNotes=await page.evaluate(async ({sessionId,entry,ir})=>{
+      const models=window.workbench.models;
+      const target={projectId:entry.id,variantId:entry.template?.variantId??entry.id,
+        sourceRevision:entry.sourceLock?.revision??'workspace',
+        resourceKey:entry.sourceLock?.resourceKey??entry.base?.resourceKey??entry.id,
+        partId:ir.cubes[0].id,slotId:Object.keys(entry.slots)[0]};
+      const written=await models.changeModelNotes({sessionId,change:{kind:'saveNote',body:'Model part note',target}});
+      if(!written.ok)return written;
+      return models.readModelNotes({sessionId});
+    },savedModel.value);
+    assert.equal(modelNotes.ok,true);
+    assert.equal(modelNotes.value.notes[0].body,'Model part note');
+    const manifest=JSON.parse(await fs.readFile(path.join(modelFolder,'model.project.json'),'utf8'));
+    assert.ok(manifest.models[0].notes.startsWith('notes/'));
+    await page.evaluate(sessionId=>window.workbench.models.close({sessionId}),savedModel.value.sessionId);
+    const reopenedModelNotes=await page.evaluate(async ({projectDir,entryId})=>{
+      const models=window.workbench.models;
+      const opened=await models.open({mode:'project',projectDir,entryId});
+      if(!opened.ok)return opened;
+      const {sessionId}=opened.value;
+      try{return await models.readModelNotes({sessionId});}
+      finally{await models.close({sessionId});}
+    },{projectDir:modelFolder,entryId:manifest.models[0].id});
+    assert.deepEqual(reopenedModelNotes,modelNotes);
+    await click('nt-ok');
+    await page.locator('#ed-canvas').waitFor();
+    const templateFile=path.join(fixture,'Template sample.rpmtex');
+    await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},templateFile);
+    await click('ed-save');
+    await page.waitForFunction(()=>!window.pixelEditor.hasDirty());
+    const fromTemplate=decode(await fs.readFile(templateFile));
+    assert.equal(fromTemplate.doc.width,2);
+    assert.equal(fromTemplate.metadata.template.sourceKey,'templates.jar');
+    assert.equal(fromTemplate.metadata.template.resourceKey,templateKey);
+    const templateTab=await page.evaluate(()=>window.pixelEditor.activeKey());
+    assert.equal(await page.evaluate(key=>window.pixelEditor.closeTabByKey(key),templateTab),true);
+    await click('home');await click('home-new-texture');
     await page.locator('#nt-name').fill('Local sample');
     await click('nt-ok');
     await page.locator('#ed-canvas').waitFor();
-    const key=await page.evaluate(()=>window.pixelEditor.activeKey());
+    let key=await page.evaluate(()=>window.pixelEditor.activeKey());
+    const layerId=await page.evaluate(()=>window.pixelEditor.getTextureTarget()?.layerId);
+    assert.ok(layerId);
+    await click('creator-project-notes');
+    const notes=page.locator('#project-notes-drawer');
+    await notes.locator('[data-notes-add]').click();
+    await notes.locator('textarea').fill('Standalone texture note');
+    await notes.getByRole('button',{name:'保存笔记',exact:true}).click();
+    await notes.getByRole('button',{name:'定位目标',exact:true}).click();
+    await notes.waitFor({state:'hidden'});
     await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},file);
     await click('ed-save');
     await page.waitForFunction(()=>!window.pixelEditor.hasDirty());
-    assert.equal(decodePng(await fs.readFile(file)).width,16);
+    const snapshot=decode(await fs.readFile(file));
+    assert.equal(snapshot.doc.width,16);
+    assert.equal(snapshot.metadata.notes[0].body,'Standalone texture note');
+    assert.equal(snapshot.metadata.notes[0].targets[0].layerId,layerId);
+    assert.equal(await page.evaluate(key=>window.pixelEditor.closeTabByKey(key),key),true);
+    await app.evaluate(({dialog},filePath)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[filePath]});},file);
+    await click('wb-open-local');
+    await page.waitForFunction(oldKey=>{
+      const key=window.pixelEditor.activeKey();
+      return key&&key!==oldKey&&window.pixelEditor.getTextureAnnotations(key)?.notes[0]?.body==='Standalone texture note';
+    },key);
+    key=await page.evaluate(()=>window.pixelEditor.activeKey());
+    const copiedFile=path.join(fixture,'Local copy.rpmtex');
+    await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},copiedFile);
+    await click('ed-save-as');
+    await page.getByText('Local copy.rpmtex',{exact:true}).first().waitFor();
+    assert.equal(decode(await fs.readFile(copiedFile)).metadata.notes[0].body,'Standalone texture note');
     await click('home');
     await app.evaluate(({dialog},directory)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]});},pack);
     await click('open');await click('open-folder');
     await page.locator('#mode-mc-lang').waitFor();
     await page.locator('#ed-canvas').waitFor();
     assert.equal(await page.evaluate(()=>window.pixelEditor.activeKey()),key);
+    const projectRoot=await fs.realpath(pack);
+    const crossVariant={projectId:projectRoot,variantId:otherVersion,sourceRevision:'fixture',resourceKey:templateKey};
+    const stamp=new Date().toISOString();
+    await core.saveProjectNotes(pack,{notes:[{id:'other-variant',body:'Cross-variant texture',targets:[crossVariant],createdAt:stamp,updatedAt:stamp}]});
+    await click('mode-manage');
+    await click('pack-project-notes');
+    await notes.getByRole('button',{name:'定位目标',exact:true}).click();
+    await notes.waitFor({state:'hidden'});
+    assert.equal((await core.inspect(pack)).version,otherVersion);
+    assert.equal(await page.locator('#inspect-path').textContent(),templateKey);
+    const family=await page.evaluate(root=>window.studio['project:notes-locate'](
+      {root,version:'1.21.4'},{projectId:root,scope:'family',familyId:'player_wide'}),projectRoot);
+    assert.equal(family.ok,true);
+    assert.equal(family.value.missing,false);
+    assert.equal(family.value.destination.variantId,otherVersion);
+    assert.equal(family.value.destination.presetId,'player_wide');
+    await app.evaluate(({dialog},filePath)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[filePath]});},templatePath);
+    const fullTemplate=page.locator('#resource-browser-dock [data-dock-tab="template-full"]');
+    await fullTemplate.click({button:'right'});
+    await page.getByRole('menuitem',{name:'模板设置',exact:true}).click();
+    await click('template-add-archive');
+    const settings=page.locator('#template-settings-dialog');
+    await settings.getByText('templates.jar',{exact:true}).waitFor();
+    await click('template-settings-save');
+    await settings.waitFor({state:'hidden'});
+    const source=(await core.readResourceTabConfig(pack,otherVersion)).sources.find(item=>item.kind==='jar');
+    assert.ok(source);
+    const templateRef={...crossVariant,sourceId:source.id,sourceRevision:otherVersion};
+    await core.saveProjectNotes(pack,{notes:[
+      {id:'pack-copy',body:'Pack copy',targets:[crossVariant],createdAt:stamp,updatedAt:stamp},
+      {id:'template-copy',body:'Template copy',targets:[templateRef],createdAt:stamp,updatedAt:stamp},
+    ]});
+    await fullTemplate.click();
+    await page.locator(`#resource-browser-dock [data-dock-panel="template-full"] [data-resource-key="${templateKey}"]`).click();
+    await click('resource-project-notes');
+    await notes.locator('textarea').waitFor();
+    assert.deepEqual(await notes.locator('textarea').evaluateAll(fields=>fields.map(field=>field.value)),['Template copy']);
+    await click('project-notes-close');
+    const removed={...templateRef,resourceKey:'assets/minecraft/textures/block/removed.png'};
+    await core.saveProjectNotes(pack,current=>({...current,markers:[
+      {id:'removed-texture',reasonCode:'fixture',sourceRef:crossVariant,targetRef:removed,ruleRevision:'fixture',status:'open'},
+    ]}));
+    await click('pack-project-notes');
+    await notes.getByRole('button',{name:'目标缺失',exact:true}).waitFor();
+    await notes.getByRole('combobox',{name:'标注状态'}).selectOption('resolved');
+    await page.waitForFunction(()=>document.querySelector('.project-notes-content select')?.value==='resolved');
+    await notes.getByRole('button',{name:'重绑至当前目标',exact:true}).click();
+    await notes.getByRole('button',{name:'目标缺失',exact:true}).waitFor({state:'hidden'});
+    const [rebound]=(await core.readProjectNotes(pack)).markers;
+    assert.equal(rebound.status,'resolved');
+    assert.equal(rebound.targetRef.sourceId,source.id);
+    assert.equal(rebound.targetRef.resourceKey,templateKey);
+    assert.equal(rebound.originalTargetRef.resourceKey,removed.resourceKey);
+    await click('project-notes-close');
     await click('mode-format-code');
     const formatted='§lBold §x§F§F§0§0§0§0Red';
     await page.locator('#format-input').fill(formatted);
@@ -64,6 +329,4 @@ async function main(){
     if(app)await app.close();
     await fs.rm(fixture,{recursive:true,force:true});
   }
-}
-
-main().catch(error=>{console.error(error);process.exitCode=1;});
+});

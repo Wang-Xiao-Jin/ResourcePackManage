@@ -35,8 +35,23 @@ async function main(){
     const tile=pack.locator(`[data-resource-key="${key}"]`);
     await pack.locator('.rb-search').fill(key);
     await tile.waitFor();await click('home');await page.locator('#landing').waitFor();await scan('home');
-    await click('settings');await page.locator('#locale-download summary').click();await page.locator('#locale-status').waitFor();assert.equal(await page.locator('#panel-close').textContent(),'Close');await scan('settings');await shot('15-en-settings.png');await click('panel-close');
-    await page.locator('.entry-main').filter({hasText:'English Fixture'}).click();await tile.waitFor();await tile.click({button:'right'});await page.locator('#texture-menu').waitFor();await scan('resource manager and context menu');await shot('16-en-resource-manager.png');
+    await click('settings');
+    const settings=page.locator('#settings-screen');
+    await settings.waitFor();
+    await settings.locator('#locale-download summary').click();await settings.locator('#locale-status').waitFor();
+    assert.equal(await settings.locator('#settings-back').textContent(),'Back');
+    await scan('settings');await shot('15-en-settings.png');await click('settings-back');
+    await page.locator('.entry-main').filter({hasText:'English Fixture'}).click();
+    const searchStatus=pack.locator('.rb-graph-results [role="status"]').filter({hasText:/\d+ results/});
+    await searchStatus.waitFor();
+    await tile.waitFor();
+    await pack.locator('select[aria-label="Search mode"]').selectOption('auto',{force:true});
+    await searchStatus.waitFor();
+    for(const mode of ['list','image','icon']){
+      await pack.locator(`[data-rb-view="${mode}"]`).click();
+      await pack.locator(`.rb-cards[data-view-mode="${mode}"]`).locator(`[data-resource-key="${key}"]`).waitFor();
+    }
+    await tile.click({button:'right'});await page.locator('#texture-menu').waitFor();await scan('resource manager and context menu');await shot('16-en-resource-manager.png');
     await page.keyboard.press('Escape');await tile.dblclick();
     const canvas=page.locator('#ed-canvas');await canvas.waitFor();
     const pixels=()=>canvas.evaluate(node=>node.toDataURL());

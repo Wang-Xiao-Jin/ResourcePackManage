@@ -23,6 +23,27 @@ function evaluate(source,context){
   const script=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   return runInNewContext(script,context);
 }
+test('模板库合并同命名空间的 Java 物品卡，并保留原始模型入口',async()=>{
+  const source=read('ui/creator-workspace.ts');
+  const files=[
+    'assets/minecraft/models/item/diamond_sword.json',
+    'assets/minecraft/items/diamond_sword.json',
+    'assets/demo/models/item/diamond_sword.json',
+  ];
+  const archiveFamilies=new Map();
+  const load=evaluate(`${between(source,'function javaArchiveItem','let templateScaleChoice')}\nloadGallerySource`,{
+    rememberSource:noOp,renderPresets:noOp,newDialog:{open:false},gallerySource:'java',presetsCache:[],archiveFamilies,
+    sourceIdentity:ref=>ref.revision,
+    window:{workbench:{models:{listArchiveTemplates:async()=>({ok:true,
+      value:files.map(key=>({key,kind:'item',label:'diamond_sword'}))})}}},
+  });
+  await load('java',{ref:{edition:'java',gameVersion:'1.21.4',revision:'fixture'},cached:true});
+  const families=archiveFamilies.get('java');
+  assert.equal(families.length,2);
+  assert.equal(families[0].editions.java[0].archive.key,files[1]);
+  assert.equal(families[0].editions.java[1].archive.key,files[0]);
+  assert.equal(families[1].editions.java[0].archive.key,files[2]);
+});
 class Control extends EventTarget{
   classes=new Set();
   classList={
@@ -50,7 +71,10 @@ function controls(){
 
 test('静态弹窗共用三种模板且保留标题、关闭与取消入口',()=>{
   const dialogs=[...html.matchAll(/<dialog\b([^>]*)>([\s\S]*?)<\/dialog>/g)];
-  assert.equal(dialogs.length,19);
+  const additionalIds=['pack-conversion','model-conversion','rule-editor','conversion-marker-model',
+    'version-source-center','export-versions','ed-color-tools-dialog','ed-interchange-dialog'];
+  assert.equal(dialogs.length,22+additionalIds.length);
+  for(const id of additionalIds)assert.ok(dialogs.some(([,attrs])=>attrs.includes(`id="${id}"`)),id);
   for(const [,attrs,body] of dialogs){
     const [,id]=attrs.match(/\bid="([^"]+)"/);
     const [,variant]=attrs.match(/\bdata-variant="([^"]+)"/);
@@ -66,6 +90,56 @@ test('静态弹窗共用三种模板且保留标题、关闭与取消入口',()=
     }
     if(['template-settings-dialog','pi-copy-dialog'].includes(id)){
       assert.match(body,/class="dialog-body"[\s\S]*class="dialog-foot"/);
+    }
+  }
+});
+
+test('设置和资源关系网使用独立页面并提供返回入口',()=>{
+  const screens=[
+    ['settings-screen','settings-heading','id="settings-back"'],
+    ['resource-relations','resource-relations-title','data-graph-close']
+  ];
+  const router=between(app,'function screen(','async function task(');
+  for(const [id,title,back] of screens){
+    const section=between(html,`<section id="${id}"`,'</section>');
+    assert.match(section,new RegExp(`aria-labelledby="${title}"[^>]*\\bhidden\\b`));
+    assert.ok(section.includes(`id="${title}"`),id);
+    assert.ok(section.includes(back)&&section.includes('data-i18n="graph.back"'),id);
+    assert.doesNotMatch(html,new RegExp(`<dialog\\b[^>]*\\bid="${id}"`));
+    assert.ok(router.includes(`'${id}'`),id);
+    assert.ok(app.includes(`screen('${id}')`),id);
+  }
+  assert.match(app,/element\('settings-screen'\)\.append\(settingsLayout\)/);
+  assert.match(app,/currentScreenId!=='settings-screen'\)return/);
+});
+
+test('模板库和模型新建独立，分隔条折叠后只保留反向展开耳翼',()=>{
+  const dialog=between(html,'<dialog id="creator-new-dialog"','</dialog>');
+  assert.match(dialog,/data-variant="work"[^>]*closedby="any"/);
+  assert.match(dialog,/id="creator-new-cancel"/);
+  const creator=read('ui/creator-workspace.ts');
+  assert.deepEqual([...dialog.matchAll(/data-creator-edition="([^"]+)" aria-pressed="([^"]+)"/g)]
+    .map(([,edition,pressed])=>[edition,pressed]),[['java','true'],['bedrock','false'],['netease','false']]);
+  assert.deepEqual([...dialog.matchAll(/<button type="button" data-kind="([^"]*)"/g)]
+    .map(([,kind])=>kind),['','entity','block','item','skin']);
+  assert.doesNotMatch(dialog,/data-creator-page|creator-new-actions/);
+  const model=between(html,'<dialog id="creator-model-dialog"','</dialog>');
+  assert.match(model,/data-variant="form"[^>]*closedby="any"/);
+  assert.match(model,/creator-new-actions[\s\S]*creator-open-actions[\s\S]*dialog-foot/);
+  assert.doesNotMatch(model,/creator-preset-grid|creator-template-viewport/);
+  assert.match(creator,/setAddMenuHandler\(\(\) =>/);
+  assert.match(creator,/new IntersectionObserver/);
+  assert.match(editor,/openStandalone\('model-dialog'\)/);
+  assert.match(creator,/if \(document\.querySelector\('dialog\[open\]'\)\) return;[\s\S]*?newDialog\.showModal\(\)/);
+  const dock=read('ui/dock.ts');
+  const wing=evaluate(`${between(dock,'function splitWing','  function groups')} splitWing;`,{});
+  for(const [axis,first,second] of [['x','‹','›'],['y','⌃','⌄']]){
+    assert.equal(wing(axis,'first').symbol,first);
+    assert.equal(wing(axis,'second').symbol,second);
+    for(const [folded,other,symbol] of [['first','second',second],['second','first',first]]){
+      assert.equal(wing(axis,folded,folded).hidden,false);
+      assert.equal(wing(axis,folded,folded).symbol,symbol);
+      assert.equal(wing(axis,other,folded).hidden,true);
     }
   }
 });
@@ -212,8 +286,14 @@ test('版本弹层首先消费 Escape，模态窗屏蔽后台新建和翻译保�
     document:{querySelector:()=>modal?{}:null,addEventListener:attach},element,
     Element:Control,languageEditDialog,languageView:{format:'json'},languageAction:()=>{action++;}
   });
-  evaluate(between(app,"window.addEventListener('keydown',e=>{\n    if(element('draw-workbench').hidden",'\n  window.pixelEditor?.setNewFileHandler'),{
-    document:{querySelector:()=>modal?{}:null},window:{addEventListener:attach},element,openDialog:()=>{action++;}
+  evaluate(`${between(editor,'function editorInputBlocked()','  function pointerTool')}
+    ${between(editor,"window.addEventListener('keydown',event=>{\n      if(recordShortcut", "      if(id==='edit.keybindings')")}
+    });`,{
+    document:{querySelector:()=>modal?{}:null},window:{addEventListener:attach,creatorWorkspace:{
+      openStandalone:kind=>{assert.equal(kind,'model-dialog');action++;}
+    }},isOpen:()=>true,
+    recordShortcut:()=>false,updateModifiers:noOp,altGraphDown:false,shortcuts:{bindings:{'file.new':'Ctrl+N'}},
+    eventCombo:()=> 'Ctrl+N'
   });
   for(const opened of [true,false]){
     modal=opened;

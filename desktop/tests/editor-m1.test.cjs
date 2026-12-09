@@ -11,6 +11,53 @@ for(const name of ['math','selection','ink','tools','blend','preview','transform
 }
 const core=context.EditorCore;
 const point=(x,y)=>({x,y});
+test('consecutive right splits stay beside their target and restore every tab at the depth cap',()=>{
+  class Element {
+    children=[];
+    dataset={};
+    style={setProperty(){}};
+    classList={toggle(){}};
+    append(node){node.remove();node.parent=this;this.children.push(node);}
+    remove(){if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this);}
+    setAttribute(){}
+    addEventListener(){}
+    querySelector(){return null;}
+  }
+  const storage=new Map();
+  const dockContext=vm.createContext({
+    HTMLElement:Element,AbortController,t:key=>key,document:{createElement:()=>new Element(),addEventListener(){}},
+    localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
+    ResizeHandle:{bind:()=>({sync(){}})},
+  });
+  const source=readFileSync(join(__dirname,'../ui/dock.ts'),'utf8');
+  vm.runInContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,dockContext);
+  const tab=id=>({id,kind:'model'});
+  const config={storageKey:'layout',initial:()=>({tabs:[tab('root')]}),valid:()=>true,title:entry=>entry.id,content:()=>new Element()};
+  const dock=dockContext.WorkbenchDock.mount(new Element(),config);
+  for(let index=1;index<=12;index++)assert.equal(dock.add(tab(`tab-${index}`),'root',true),true);
+  const depth=node=>node.tabs?0:1+Math.max(depth(node.first),depth(node.second));
+  assert.equal(dock.snapshot().second.tabs[0].id,'tab-1');
+  assert.equal(depth(dock.snapshot()),8);
+  assert.equal(dock.sameGroup('root','tab-12'),true);
+  const restored=dockContext.WorkbenchDock.mount(new Element(),config);
+  assert.equal(restored.tabs().length,13);
+  assert.equal(restored.sameGroup('root','tab-12'),true);
+});
+
+test('converting a mirrored fractional Box UV to per-face keeps every rendered UV',()=>{
+  const mathContext=vm.createContext({});
+  const source=readFileSync(join(__dirname,'../ui/editor/model-math.ts'),'utf8');
+  vm.runInContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,mathContext);
+  const math=mathContext.EditorCore.ModelMath;
+  const cube={id:'cube',bone:null,origin:[0,0,0],size:[3.25,4.5,5.75],pivot:[0,0,0],rotation:[0,0,0],
+    inflate:0,mirror:true,uv:{kind:'box',offset:[1.5,2.25]}};
+  const model={cubes:[cube],bones:[],uvSize:[32,32]};
+  const before=math.geometry(model,new Set()).map(triangle=>triangle.uv);
+  cube.uv={kind:'faces',faces:Object.fromEntries(math.faces.map(face=>[face,math.faceMapping(cube,face)]))};
+  assert.deepEqual(math.geometry(model,new Set()).map(triangle=>triangle.uv),before);
+  assert.ok(cube.uv.faces.west.mirrorU);
+  assert.ok(cube.uv.faces.west.uv.some(value=>!Number.isInteger(value)));
+});
 test('缩放后画布角落与中点在鼠标下对应相同像素',()=>{
   const before={left:10.25,top:23.5,width:123,height:89};
   for(const scale of [.2,1.75,8])for(const [x,y] of [[.001,.001],[.999,.999],[.21,.87],[.5,.5]]){
@@ -20,6 +67,73 @@ test('缩放后画布角落与中点在鼠标下对应相同像素',()=>{
     assert.ok(Math.abs((mouse.x-after.left-delta.x)/after.width-x)<1e-12);
     assert.ok(Math.abs((mouse.y-after.top-delta.y)/after.height-y)<1e-12);
   }
+});
+test('画布禁用系统手势，模型面板默认隐藏',()=>{
+  const css=readFileSync(join(__dirname,'../ui/style.css'),'utf8');
+  for(const selector of ['#ed-canvas','.ed-stage']){
+    const rule=css.split('}').find(block=>block.split('{')[0].includes(selector)&&block.includes('touch-action:none'));
+    assert.ok(rule,selector);
+    assert.match(rule,/user-select:none/);
+  }
+  const html=readFileSync(join(__dirname,'../ui/index.html'),'utf8');
+  assert.match(html,/<aside[^>]*id="wb-model-panel"[^>]*\shidden\b/);
+});
+test('平滑缩放各帧共享同一个光标锚点，滚轮单位换算并限制极值',()=>{
+  assert.equal(core.wheelPixels({deltaY:2,deltaMode:1}),32);
+  assert.equal(core.wheelPixels({deltaY:-1,deltaMode:2}),-180);
+  const origin={left:40,top:70,width:128,height:64},mouse=point(88,110);
+  let left=origin.left,top=origin.top,prior=0;
+  for(const time of [8,16,32,60,90]){
+    const progress=core.zoomProgress(time);
+    assert.ok(progress>prior);
+    prior=progress;
+    const next={left,top,width:128+Math.round(100*progress),height:64+Math.round(50*progress)};
+    const offset=core.zoomAnchorOffset(mouse,origin,next);
+    left+=offset.x;top+=offset.y;
+    assert.equal((mouse.x-left)/next.width,0.375);
+    assert.equal((mouse.y-top)/next.height,0.625);
+  }
+  assert.equal(prior,1);
+});
+test('触控笔在 buttons 为零时依靠压力拖画，取消仍提交连线像素',()=>{
+  const rect={left:0,top:0,right:8,bottom:8};
+  const canvas={getBoundingClientRect:()=>rect,setPointerCapture(){throw new Error('没有原生捕获');},hasPointerCapture:()=>false};
+  const host={addEventListener(){}};
+  const viewport={canvas,reference:{},stage:host,root:host,events:{}};
+  const pixels=new Uint8ClampedArray(8*8*4);
+  const noop=()=>{};
+  const sandbox={
+    EditorCore:core,viewport,activeCanvasKind:'document',tool:'pencil',gesture:null,gestureEnd:null,
+    floating:null,moveOrigin:null,selection:null,draggingMirror:null,altDown:false,shiftDown:false,
+    pointerTool:()=> 'pencil',overlayReference:()=>false,hasAnyMirror:()=>false,
+    closePixelFilters:noop,stopZoom:noop,activeView:noop,wrapGesture:noop,
+    pointOf:event=>point(event.clientX,event.clientY),writable:()=>true,polygonTool:()=>false,
+    cancelLevelsPreview:noop,selectionModeFor:()=> 'replace',scheduleCanvas:noop,
+    currentKey:'pen',activeFrame:0,activeLayerId:'layer',refreshTimeline:noop,
+    referenceClipboard:false,cancelViewportGesture:noop,
+    canvasCandidate:(_target,end)=>({candidate:core.computeInkCandidate({
+      tool:'pencil',width:8,height:8,start:sandbox.gesture.start,end,points:sandbox.gesture.points,
+      read:()=>[0,0,0,0],foreground:[25,50,75,255],stamp:(x,y,plot)=>plot(x,y),
+    })}),
+    commitCandidate:candidate=>{
+      core.applyInkCandidate(pixels,candidate);
+      return true;
+    },
+  };
+  sandbox.updateGesture=editorFunction('updateGesture',sandbox);
+  sandbox.confirmGesture=editorFunction('confirmGesture',sandbox);
+  editorFunction('bindViewportInput',sandbox)(viewport,{});
+  const pen=(x,y,overrides={})=>({pointerId:7,pointerType:'pen',button:0,buttons:0,pressure:0.4,
+    clientX:x,clientY:y,preventDefault:noop,getModifierState:()=>false,...overrides});
+  canvas.onpointerdown(pen(1,1));
+  canvas.onpointermove(pen(3,1));
+  canvas.onpointermove(pen(3,6,{pointerId:8}));
+  canvas.onpointermove(pen(5,1));
+  canvas.onpointercancel(pen(7,7,{pressure:0}));
+  for(let x=1;x<=5;x++)assert.deepEqual([...pixels.slice((8+x)*4,(9+x)*4)],[25,50,75,255]);
+  assert.equal(pixels[(6*8+3)*4+3],0);
+  assert.equal(pixels[(7*8+7)*4+3],0);
+  assert.equal(sandbox.gesture,null);
 });
 test('多图层或多帧 PNG 关闭保存要求明确选择，取消后仍有未保存内容',async()=>{
   for(const doc of [{layers:[{},{}],frames:[{}]},{layers:[{}],frames:[{},{}]}]){
@@ -75,6 +189,73 @@ test('切换项目的关闭范围保留本地与未命名文档及其历史',asy
   assert.deepEqual([...tabs],[['local',local],['untitled',untitled]]);
   assert.equal(local.dirty&&untitled.dirty,true);
   assert.deepEqual([local.history,untitled.history],[['paint'],['select']]);
+});
+
+test('模型关联标签将结构草稿交给所属模型门禁，最后一张干净标签也可拒绝关闭',async()=>{
+  const tab={key:'model://doc/layer0',source:'project',revision:1,dirty:false,documentDirty:true,modelOwner:{docId:'doc'}};
+  const tabs=new Map([[tab.key,tab]]);
+  assert.equal(core.needsDocumentSave(tab),true);
+  assert.equal(core.projectDocuments(tabs).size,0);
+  let checks=0;
+  const canClose=editorFunction('canCloseDocument',{
+    currentKey:'',tabs,el:()=>({open:false}),confirmingCloseAll:false,EditorCore:core,
+    modelTabBeforeClose:new Map([[tab.key,async()=>{checks++;return false;}]]),
+    confirmUnsaved:()=>assert.fail('模型槽位重复进入普通 2D 关闭门禁'),
+  });
+  assert.equal(await canClose(tab),false);
+  tab.documentDirty=false;
+  assert.equal(await canClose(tab),false);
+  assert.equal(checks,2);
+});
+
+test('3D 聚焦时只转发模型快捷键并隔离后台 2D 编辑',()=>{
+  const source=readFileSync(join(__dirname,'../ui/editor.ts'),'utf8');
+  const start=source.indexOf("    window.addEventListener('keydown',event=>");
+  const end=source.indexOf("    window.addEventListener('keyup'",start);
+  assert.ok(start>=0&&end>start);
+  let handler;
+  const calls=[];
+  vm.runInNewContext(ts.transpileModule(source.slice(start,end),{}).outputText,{
+    window:{addEventListener:(_name,callback)=>{handler=callback;}},
+    recordShortcut:()=>false,editorInputBlocked:()=>false,updateModifiers:()=>{},altGraphDown:false,
+    activeCanvasKind:'model-view',activeModelViewId:'model',shortcuts:null,
+    modelCommandHandler:(action,viewId)=>calls.push([action,viewId]),syncButtons:()=>{},
+    eventCombo:event=>event.combo,
+    get currentKey(){return assert.fail('3D 焦点进入后台 2D 快捷键路由');},
+  });
+  for(const combo of ['Delete','Backspace','Ctrl+X','Ctrl+V','Ctrl+A','Ctrl+Z','Ctrl+S'])handler({key:combo,combo,preventDefault(){}});
+  assert.deepEqual(calls,[['delete','model'],['undo','model'],['save','model']]);
+});
+
+test('多帧模型槽位须确认拼合或保留 ASE，保存回包保留期间的新草稿',async()=>{
+  const key='model://draft/slot';
+  const rgba=new Uint8ClampedArray([1,2,3,255]);
+  const tab={modelOwner:{docId:'draft'},activeFrame:1,revision:2,dirty:true,documentDirty:true,
+    doc:{width:1,height:1,layers:[{}],frames:[{id:'first'},{id:'second'}]}};
+  const tabs=new Map([[key,tab]]);
+  let choice='cancel';
+  const prepare=editorFunction('prepareModelSlotSave',{
+    tabs,currentKey:'',confirmFlattenedSave:async()=>choice,
+    modelPixelTab:key=>({key,tab:tabs.get(key)}),hasEditableModelSource:()=>true,
+    structuredClone,textureSnapshot:tab=>({doc:tab.doc,palette:tab.palette,exportSettings:tab.exportSettings,metadata:tab.metadata}),
+    EditorCore:{composeFrame:(_doc,frame)=>{assert.equal(frame,'second');return rgba;}},
+    ImageData:class {},document:{createElement:()=>({getContext:()=>({putImageData(){}}),toDataURL:()=>'data:image/png;base64,cG5n'})},
+    encodeAseTab:value=>({frames:value.doc.frames}),renderTabs(){},
+  });
+  assert.equal(await prepare(key,'file'),null);
+  assert.equal(tab.documentDirty,true);
+  const project=await prepare(key,'project');
+  assert.equal(project.payload.ase.frames.length,2);
+  assert.notEqual(project.snapshot.doc,tab.doc);
+  assert.equal(project.snapshot.doc.frames[1].id,'second');
+  tab.revision++;
+  project.commit();
+  assert.equal(tab.documentDirty,true);
+  choice='png';
+  const flat=await prepare(key,'file');
+  assert.equal(flat.payload.flatten,true);
+  flat.commit();
+  assert.equal(tab.documentDirty,false);
 });
 test('大画布拖动渐变只读取及合成可见像素，提交覆盖整图',()=>{
   const size=512,doc=core.projectFrames([[{id:1,name:'gradient',visible:true,opacity:1,pixels:new Uint8ClampedArray(size*size*4)}]],size,size,50);

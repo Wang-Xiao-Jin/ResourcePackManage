@@ -99,7 +99,8 @@ async function main(){
     const card=tile(key);assert.match(await card.textContent(),/stone\.png/);const node=await card.elementHandle();await card.dblclick();
     await page.getByText('原始图片',{exact:true}).waitFor();await click('ed-mode-switch');await page.getByText('项目文件',{exact:true}).waitFor();
     assert.ok(await node.evaluate(element=>element.isConnected&&element.classList.contains('active')));
-    await layersTab.click();await paint({x:40,y:40});await click('ed-layer-add');await click('ed-layer-reference');await paint({x:170,y:170});
+    await layersTab.click();await paint({x:40,y:40});await click('ed-layer-add');
+    await page.locator('#ed-layers .layer-item.active').click({button:'right'});await click('ed-layer-reference');await paint({x:170,y:170});
     await click('ed-save');await page.getByText(/项目与原图已保存/).waitFor();
     const file=path.join(root,'.rpm-projects','1.21.3','minecraft','textures','block','stone.rpmtex'),saved=await fs.readFile(file),png=await core.locateTexture(root,key);
     const original=await fs.readFile(png);assert.equal([...decodePng(original).data].filter((value,index)=>index%4===3&&value).length,1);
@@ -123,6 +124,48 @@ async function main(){
     }
     await click('ed-project-retry');await page.getByText(/原图在项目之外发生变化/).waitFor();await click('unsaved-save');await page.getByText(/项目与原图已保存/).waitFor();assert.deepEqual(await fs.readFile(png),original);
     await click('ed-close');await tile(key).click();assert.equal(await page.locator('#inspect-close').count(),0);assert.equal(await page.locator('#inspect-path').textContent(),key);
+    await click('resource-project-notes');
+    const notes=page.locator('#project-notes-drawer');
+    await notes.locator('[data-notes-add]').click();
+    await notes.locator('textarea').fill('Check the stone texture');
+    await notes.getByRole('button',{name:'保存笔记',exact:true}).click();
+    await notes.getByRole('button',{name:'定位目标',exact:true}).click();
+    await notes.waitFor({state:'hidden'});
+    assert.equal(await page.locator('#inspect-path').textContent(),key);
+    await click('resource-project-notes');
+    await notes.locator('textarea').fill('Stone texture checked');
+    await notes.getByRole('button',{name:'保存笔记',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('.project-notes-content')?.inert===false);
+    assert.equal((await core.readProjectNotes(root)).notes[0].body,'Stone texture checked');
+    const notesExport=path.join(fixture,'notes-export.zip');
+    await core.exportZip(root,notesExport);
+    const exportEntries=new Zip(notesExport).getEntries();
+    assert.ok(exportEntries.some(entry=>entry.entryName===key));
+    assert.ok(exportEntries.every(entry=>!entry.entryName.includes('notes.json')));
+    await notes.getByRole('button',{name:'删除笔记',exact:true}).click();
+    await notes.getByText('此处暂无笔记或标注。',{exact:true}).waitFor();
+    assert.deepEqual((await core.readProjectNotes(root)).notes,[]);
+    await click('project-notes-close');
+    const sourceRef={projectId:root,variantId:'1.21.3',sourceRevision:'fixture',resourceKey:key};
+    const missingRef={...sourceRef,resourceKey:'assets/minecraft/textures/block/removed.png'};
+    const markerRegion={x:1,y:2,width:3,height:4};
+    const located=await page.evaluate(({ref,region})=>window.studio['project:notes-locate'](
+      {root:ref.projectId,version:ref.variantId},ref,region),{ref:missingRef,region:markerRegion});
+    assert.equal(located.ok,true);
+    assert.deepEqual(located.value,{ref:missingRef,missing:true,region:markerRegion});
+    await core.saveProjectNotes(root,{markers:[{id:'missing-target',reasonCode:'fixture',sourceRef,
+      targetRef:missingRef,region:markerRegion,ruleRevision:'fixture',status:'open'}]});
+    await click('pack-project-notes');
+    await notes.getByRole('button',{name:'目标缺失',exact:true}).waitFor();
+    await notes.getByRole('combobox',{name:'标注状态'}).selectOption('resolved');
+    await page.waitForFunction(()=>document.querySelector('.project-notes-content select')?.value==='resolved');
+    await notes.getByRole('button',{name:'重绑至当前目标',exact:true}).click();
+    await notes.getByRole('button',{name:'定位目标',exact:true}).nth(1).waitFor();
+    const [marker]=(await core.readProjectNotes(root)).markers;
+    assert.equal(marker.status,'resolved');
+    assert.equal(marker.targetRef.resourceKey,key);
+    assert.equal(marker.originalTargetRef.resourceKey,'assets/minecraft/textures/block/removed.png');
+    await click('project-notes-close');
     assert.equal(await tile(key).locator('small').count(),0);await page.locator('#inspect-project-badge').waitFor();await tile(key).click({button:'right'});await screenshot('08-resource-manager-sidebar-menu.png');
     await menu('复制副本');await tile(key.replace('stone','stone_copy')).waitFor();
     await tile(key).click({button:'right'});await menu('重命名');await page.fill('#texture-operation-name','sample');await page.locator('#texture-operation button[value="confirm"]').click();

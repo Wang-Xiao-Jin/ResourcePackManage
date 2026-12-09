@@ -104,7 +104,8 @@ async function main(){
     });
     await page.waitForTimeout(100);
     await page.screenshot({path:path.join(shots,'像素编辑器-深色.png')});
-    await page.click('#ed-layer-del');
+    await page.locator('#ed-layers .layer-item.active').click({button:'right'});
+    await page.click('#ed-layer-ctx-menu #ed-layer-del');
     await page.click('#ed-close');
     await page.locator('#unsaved-dialog[open]').waitFor();
     await page.click('#unsaved-cancel');

@@ -67,6 +67,21 @@ test('发布计划在缺失当前版本或更新条目时中止',async context=>
   assert.throws(plan,/没有非空更新条目/);
 });
 
+test('受管发行计划包含模型服务、创作台样式和编译脚本',()=>{
+  const plan=payloadPlan();
+  for(const name of [
+    'models/index.cjs','models/ir.cjs','models/java-model.cjs','models/geo-model.cjs','models/bbmodel.cjs',
+    'models/entity-presets.cjs','models/model-project.cjs','models/jem-model.cjs','models/cem-provider.cjs','ui/creator.css',
+    'ui/build/creator-viewport.js','ui/build/creator-workspace.js',
+    'ui/build/editor/model-core.js','ui/build/editor/model-math.js','ui/build/editor/model-render.js',
+  ])assert.ok(plan.has(`resources/app/${name}`),`受管发行计划缺少 ${name}`);
+  const { filesIn }=require('../scripts/portable.cjs');
+  const assets=filesIn(path.join(__dirname,'../models/cubebricks'));
+  assert.equal(assets.filter(name=>name.endsWith('.bbmodel')).length,355);
+  assert.equal(assets.filter(name=>name.endsWith('.png')).length,1467);
+  for(const name of assets)assert.ok(plan.has(`resources/app/models/cubebricks/${name}`),name);
+});
+
 test('关于优先使用应用目录版本日志，仅在文件缺失时回退开发日志',async context=>{
   const root=await fixture(context),appRoot=path.join(root,'app');
   await fs.mkdir(appRoot);

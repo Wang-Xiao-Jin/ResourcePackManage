@@ -1,5 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
+const {readFileSync}=require('node:fs');
 const {formatMessage,extractPlaceholders,resolveMessage}=require('../i18n-format.cjs');
 const {createLocaleState,builtinMessage,setRuntimeLocale}=require('../locales.cjs');
 const {toolExecute}=require('../tools/index.cjs');
@@ -53,13 +54,30 @@ test('工具双语契约：成功、警告、失败及磁盘产物一致',async(
 
 test('中英词条和占位符等价，具名格式化保持纯文本',()=>{
   const {_meta:zhMeta,...zh}=require('../locales/zh-CN.json'),{_meta:enMeta,...en}=require('../locales/en-US.json');
-  assert.deepEqual(Object.keys(zh).sort(),Object.keys(en).sort());
-  const allowedHan=new Map([['langZh','简体中文'],['dialog.about.credit','王小尽']]);
-  for(const [key,value] of Object.entries(en)){
-    const allowed=allowedHan.get(key);
-    if(allowed)assert.ok(value.includes(allowed),key);
-    assert.doesNotMatch(allowed?value.replace(allowed,''):value,/\p{Script=Han}/u,key);
+  assert.equal(zh['creator.hub.presetsTitle'],'模板库');
+  assert.equal(zh['creator.hub.search'],'搜索模板');
+  assert.equal(en['creator.hub.presetsTitle'],'Template Library');
+  assert.equal(en['creator.hub.search'],'Search templates');
+  assert.doesNotMatch(JSON.stringify({_meta:enMeta,...en}),/\p{Script=Han}/u);
+  for(const [locale,messages] of [['zh-CN',zh],['en-US',en]]){
+    const raw=readFileSync(path.join(__dirname,'../locales',`${locale}.json`),'utf8');
+    let depth=0;
+    const keys=[];
+    for(const [token,string] of raw.matchAll(/("(?:\\.|[^"\\])*")\s*:?|[{}\[\]]/g)){
+      if(token==='{'||token==='[')depth++;
+      else if(token==='}'||token===']')depth--;
+      else if(depth===1&&token.endsWith(':'))keys.push(JSON.parse(string));
+    }
+    assert.equal(keys.length,new Set(keys).size,`${locale}: duplicate top-level key`);
+    assert.deepEqual(keys.filter(key=>key!=='_meta').sort(),Object.keys(messages).sort(),locale);
+    for(const key of keys)assert.match(key,/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/,`${locale}: ${key}`);
   }
+  assert.deepEqual(Object.keys(zh).sort(),Object.keys(en).sort());
+  assert.equal(zhMeta.nativeName,'简体中文');
+  assert.match(zh['dialog.about.credit'],/王小尽/);
+  assert.match(en['dialog.about.credit'],/Wang Xiao Jun/);
+  assert.doesNotMatch(JSON.stringify(enMeta),/\p{Script=Han}/u);
+  for(const [key,value] of Object.entries(en))assert.doesNotMatch(value,/\p{Script=Han}/u,key);
   for(const key of Object.keys(zh))assert.deepEqual(extractPlaceholders(zh[key]),extractPlaceholders(en[key]),key);
   for(const {groupKey,labelKey,labelVars} of require('../keybindings.cjs').DEFAULT_KEYBINDINGS){
     assert.ok(Object.hasOwn(zh,groupKey),groupKey);assert.ok(Object.hasOwn(zh,labelKey),labelKey);

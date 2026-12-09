@@ -252,3 +252,29 @@ test('撤销历史同时执行 40 步与字节上限，分支编辑清除重做'
   limited.push(entry);assert.equal(limited.redo(doc),false);
   const oversized=new timeline.History(7);oversized.push(entry);assert.equal(oversized.undo(doc),false);
 });
+test('复合图层支持父子联动平移、边界防溢出裁剪与独立子树合成',()=>{
+  const doc={width:6,height:6,layers:[],frames:[{id:'f0',durationMs:100}],cels:[],buffers:[],tags:[]};
+  layer(doc,'root');
+  layer(doc,'child',{parentId:'root'});
+  timeline.setLayerBounds(doc,'root',{x:1,y:1,w:2,h:2},true);
+  const bRoot=timeline.createCel(doc,'root','f0','b-root');
+  const bChild=timeline.createCel(doc,'child','f0','b-child');
+  buffer(doc,bRoot.bufferId).rgba.fill(255);
+  const childBuf=buffer(doc,bChild.bufferId).rgba;
+  for(let i=0;i<childBuf.length;i+=4){childBuf[i]=0;childBuf[i+1]=200;childBuf[i+2]=0;childBuf[i+3]=255;}
+  const clipped=core.composeFrame(doc,'f0','export');
+  // Pixel (0,0) is outside bounds (1,1,2,2) so must remain transparent!
+  assert.deepEqual([...clipped.subarray(0,4)],[0,0,0,0]);
+  // Pixel (1,1) is inside bounds and covered by green child
+  const inside=(1*6+1)*4;
+  assert.deepEqual([...clipped.subarray(inside,inside+4)],[0,200,0,255]);
+  // Cascading translate moves bounds + both root and child cels
+  timeline.translateLayerSubtree(doc,'root',2,1,'f0');
+  assert.deepEqual({...doc.layers[0].bounds},{x:3,y:2,w:2,h:2});
+  assert.equal(timeline.findCel(doc,'root','f0').x,2);
+  assert.equal(timeline.findCel(doc,'child','f0').x,2);
+  // Independent subtree export renders exact 2x2 slice
+  const sub=core.composeLayerSubtree(doc,'f0','root');
+  assert.equal(sub.width,2);assert.equal(sub.height,2);
+  assert.deepEqual([...sub.rgba.subarray(0,4)],[0,200,0,255]);
+});

@@ -27,6 +27,11 @@ async function seed(fixture){
   await core.create({root,name:'Dock Fixture',version});
   const variant=path.join(root,await core.resolveDir(root,'versions'),version);
   await core.saveTexture(root,texture,encodePng(16,32,new Uint8Array(16*32*4).fill(255)));
+  const {projectId}=await core.inspect(root);
+  const annotation={projectId,variantId:version,resourceKey:texture,sourceRevision:'workspace',
+    uvRect:{x:0,y:0,width:4,height:4}};
+  await core.saveProjectNotes(root,()=>({notes:[],markers:[{id:'dock-marker',reasonCode:'dock-test-uv',sourceRef:annotation,
+    targetRef:annotation,ruleRevision:'fixture',status:'open'}]}));
   await write(path.join(variant,metadata),metadataText);
   await write(path.join(variant,deepKey),originalText);
   await write(path.join(external,externalName),originalText);
@@ -330,6 +335,7 @@ async function main(){
     await moveMouse(page,start,{x:start.x,y:start.y+70});
     assert.ok(Number(await grip.getAttribute('aria-valuenow'))>before);
     const collapse=axis('y').locator(':scope > .wb-dock-boundary > [data-dock-collapse="first"]');
+    await grip.hover();
     await collapse.click();
     await tab('pack').waitFor({state:'hidden'});
     assert.equal(await collapse.getAttribute('aria-expanded'),'false');
@@ -410,6 +416,19 @@ async function main(){
     await tab('pack').click();
     assert.equal(await treeWidth('pack'),drawingSaved);
     assert.equal(await treeWidth('template'),wideTemplate);
+    await filter('pack').fill(texture);
+    await card('pack',texture).click();
+    await click('open-selected-relations');
+    const relations=page.locator('#resource-relations');
+    const relation=relations.locator(`[data-relation-node="resource:${texture}"]`);
+    await relation.getByText('待人工修复',{exact:false}).waitFor();
+    await relation.getByRole('button',{name:'项目笔记与标注'}).click();
+    const notes=page.locator('#project-notes-drawer');
+    await notes.getByText('dock-test-uv').waitFor();
+    await notes.getByRole('button',{name:'定位目标',exact:true}).first().click();
+    await notes.waitFor({state:'hidden'});
+    await page.locator('#mode-draw[aria-pressed="true"]').waitFor();
+    await click('mode-manage');
     await externalTab.click();
     await filter(externalId).fill(externalName);
     await card(externalId,externalName).click();
@@ -559,12 +578,12 @@ async function main(){
     await info.locator('[data-page-module="language"]').waitFor();
     await info.locator('[data-page-module="formats"]').waitFor({state:'hidden'});
     await click('settings');
-    const settings=page.locator('#panel [data-dock-root="layout:dock:settings"]');
+    const settings=page.locator('#settings-screen [data-dock-root="layout:dock:settings"]');
     await settings.locator('[data-dock-tab="categories"]').waitFor();
     await settings.locator('[data-dock-tab="preferences"]').waitFor();
     await click('nav-appearance');
     await settings.locator('#appearance').waitFor();
-    await click('panel-close');
+    await click('settings-back');
     assert.deepEqual(errors,[]);
     console.log('通过：首页还原与最大化、独立目录树宽度和键盘调整、共享筛选、窄面包屑、停靠拖放、布局恢复、来源导入及跨页面草稿保留。');
   }finally{

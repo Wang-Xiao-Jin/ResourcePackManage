@@ -64,7 +64,7 @@ async function seed(fixture){
 }
 
 async function settings(page,shots){
-  const dialog=page.locator('#panel.settings-dialog');
+  const dialog=page.locator('#settings-screen');
   await page.locator('#settings').click();
   await dialog.waitFor({state:'visible'});
   const measure=()=>dialog.evaluate(node=>[node.clientWidth,node.clientHeight]);
@@ -92,7 +92,7 @@ async function settings(page,shots){
   assert.ok(compact[0]<dimensions[0]&&compact[1]<dimensions[1]);
   await page.locator('#nav-sources').click();
   assert.deepEqual(await measure(),compact);
-  await page.locator('#panel-close').click();
+  await dialog.locator('#settings-back').click();
   await page.setViewportSize({width:1240,height:860});
 }
 

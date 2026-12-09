@@ -4,6 +4,7 @@ const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
 const rules=require('../version-rules.cjs');
+const {createRulePluginHost,evaluateRuleGraph}=require('../rule-plugins.cjs');
 const core=require('../project.cjs');
 const {encodePng}=require('../tools/codec.cjs');
 const {buildOverlayConversion,convert}=require('../conversion.cjs');
@@ -13,7 +14,139 @@ const {createMcLang}=require('../mc-lang.cjs');
 const {archiveSource,resolveTemplateReaders,mixTemplateSources}=require('../resource-sources.cjs');
 const vm=require('node:vm'),ts=require('typescript'),{readFileSync}=require('node:fs');
 
-function appFunctions(names){
+test('规则插件局部编辑保留原文，坏文件重载回退，宿主开关持久化',async context=>{
+  const userData=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-rule-plugins-'));
+  context.after(()=>fs.rm(userData,{recursive:true,force:true}));
+  const pluginId='example';
+  const root=path.join(userData,'plugins',pluginId);
+  await fs.mkdir(path.join(root,'rules'),{recursive:true});
+  const manifest={schemaVersion:1,id:pluginId,version:'1.0.0',name:'Example',
+    contributes:{history:['history.json'],conversion:['rules/conversion.json'],search:['search.json']}};
+  await fs.writeFile(path.join(root,'manifest.json'),JSON.stringify(manifest));
+  const history={id:'rename-path',from:'1.12.2',to:'1.13',familyId:'example-family',
+    changeKind:'rename',before:'old',after:'new',evidence:{revision:'test'}};
+  await fs.writeFile(path.join(root,'history.json'),JSON.stringify([history]));
+  const graph={id:'convert-example',kind:'conversion',scope:{edition:'java'},priority:2,entryNodeId:'match',
+    nodes:[
+      {id:'match',op:'matchResource',params:{pattern:'old*'}},
+      {id:'map',op:'mapPath',params:{mapping:{old:'new'}}},
+      {id:'done',op:'return',params:{}},
+      {id:'draft',op:'return',params:{}},
+      {id:'future',op:'futureOp',params:{extension:true}}
+    ],
+    edges:[
+      {fromNode:'match',fromPort:'true',toNode:'map',toPort:'in',order:0},
+      {fromNode:'map',fromPort:'next',toNode:'done',toPort:'in',order:0},
+      {fromNode:'draft',fromPort:'futurePort',toNode:'future',toPort:'customIn',order:0}
+    ],
+    layout:{map:{x:4,y:5,collapsed:false,group:'mapping'}},extension:{vendor:'third-party'}};
+  const search={...graph,id:'search-example',kind:'search',entryNodeId:'done'};
+  await fs.writeFile(path.join(root,'search.json'),JSON.stringify([search]));
+  const relativeFile='rules/conversion.json';
+  const absoluteFile=path.join(root,relativeFile);
+  const original='\uFEFF'+JSON.stringify([graph],null,2).replace('"third-party"','9007199254740993')
+    .replaceAll('\n','\r\n')+'\r\n';
+  await fs.writeFile(absoluteFile,original);
+
+  const host=createRulePluginHost(userData);
+  const active=host.snapshot();
+  await fs.rename(root,path.join(userData,'inactive'));
+  await fs.rename(path.join(userData,'plugins'),path.join(userData,'missing-plugins'));
+  const unavailable=host.reload();
+  assert.equal(unavailable.ok,false);
+  assert.equal(unavailable.snapshot,active);
+  assert.equal(unavailable.errors[0].key,'stage4.ruleDiagnostic.rootUnavailable');
+  await fs.rename(path.join(userData,'missing-plugins'),path.join(userData,'plugins'));
+  await fs.rename(path.join(userData,'inactive'),root);
+  assert.equal(host.edit('Example','manifest.json',[{path:['name'],value:'Unexpected'}]).ok,false);
+  assert.equal(host.list().find(plugin=>plugin.id===pluginId).enabled,true);
+  assert.deepEqual(host.snapshot().history.find(entry=>entry.id===history.id),
+    {...history,pluginId,pluginVersion:manifest.version});
+  assert.equal(host.snapshot().search.find(entry=>entry.id===search.id).pluginId,pluginId);
+  assert.equal(host.read(pluginId,relativeFile).text,original);
+  assert.equal(host.edit(pluginId,relativeFile).ok,true);
+  assert.equal(await fs.readFile(absoluteFile,'utf8'),original);
+
+  const input={edition:'java',resourceKey:'old'};
+  const previous=host.snapshot();
+  assert.deepEqual(host.trial(pluginId,'conversion',graph.id,input),{
+    matched:true,result:{...input,resourceKey:'new'},trace:['match','map','done'],diagnostics:[]
+  });
+  assert.equal(host.edit(pluginId,relativeFile,[{path:[0,'nodes',1,'params','mapping','old'],value:'newer'}],original).ok,true);
+  const edited=original.replace('"old": "new"','"old": "newer"');
+  assert.equal(await fs.readFile(absoluteFile,'utf8'),edited);
+  assert.equal(evaluateRuleGraph(previous.conversion[0],input).result.resourceKey,'new');
+  assert.equal(host.trial(pluginId,'conversion',graph.id,input).result.resourceKey,'newer');
+  assert.equal(host.trial(pluginId,'conversion',graph.id,input,{...graph,entryNodeId:'done'}).result.resourceKey,'old');
+  const trialIssue=host.trial(pluginId,'conversion',graph.id,input,{...graph,entryNodeId:'future'}).diagnostics[0];
+  assert.deepEqual(trialIssue,{field:'$.nodes[4].op',key:`stage4.ruleDiagnostic.${'invalidData'}`});
+  assert.deepEqual(input,{edition:'java',resourceKey:'old'});
+  const stable=host.snapshot();
+  assert.equal(Object.isFrozen(stable.conversion[0].nodes[1].params.mapping),true);
+
+  const stale=host.edit(pluginId,relativeFile,[{path:[0,'priority'],value:3}],original);
+  assert.equal(stale.ok,false);
+  assert.equal(stale.errors[0].field,'$.file');
+  assert.equal(stale.snapshot,stable);
+  assert.equal(await fs.readFile(absoluteFile,'utf8'),edited);
+  const reachable=host.edit(pluginId,relativeFile,[{path:[0,'edges',2,'fromNode'],value:'match'}],edited);
+  assert.equal(reachable.ok,false);
+  assert.equal(reachable.errors[0].field,'$[0].nodes[4].op');
+  assert.equal(reachable.snapshot,stable);
+  await fs.writeFile(absoluteFile,edited.replace('"fromNode": "draft"','"fromNode": "match"'));
+  const unknown=host.reload();
+  assert.ok(unknown.errors[0].key.startsWith('stage4.ruleDiagnostic.'));
+  assert.deepEqual(unknown.errors.map(({key,...issue})=>issue),[{
+    pluginId,file:relativeFile,field:'$[0].nodes[4].op',message:'Unsupported operation: futureOp'
+  }]);
+  assert.equal(unknown.snapshot,stable);
+  await fs.writeFile(absoluteFile,edited);
+
+  const rejected=host.edit(pluginId,relativeFile,[{path:[0,'edges',0,'toNode'],value:'missing'}]);
+  assert.equal(rejected.ok,false);
+  assert.equal(rejected.errors[0].field,'$[0].edges[0].toNode');
+  assert.equal(await fs.readFile(absoluteFile,'utf8'),edited);
+  await fs.writeFile(absoluteFile,edited.replace('"toNode": "map"','"toNode": "missing"'));
+  const invalid=host.reload();
+  assert.equal(invalid.ok,false);
+  assert.deepEqual(invalid.errors.map(({key,...issue})=>issue),[{
+    pluginId,file:relativeFile,field:'$[0].edges[0].toNode',message:'Unknown target node'
+  }]);
+  assert.equal(invalid.snapshot,stable);
+
+  assert.equal(host.setEnabled(pluginId,false).ok,true);
+  assert.equal(host.snapshot().conversion.some(entry=>entry.pluginId===pluginId),false);
+  assert.equal(createRulePluginHost(userData).list().find(plugin=>plugin.id===pluginId).enabled,false);
+  assert.equal(host.setEnabled(pluginId,true).ok,false);
+  await fs.writeFile(absoluteFile,edited);
+  assert.equal(host.setEnabled(pluginId,true).ok,true);
+  assert.equal(host.snapshot().conversion[0].id,graph.id);
+
+  await fs.writeFile(path.join(root,'manifest.json'),JSON.stringify({...manifest,
+    contributes:{...manifest.contributes,conversion:['../other.json']}}));
+  assert.equal(host.reload().errors[0].field,'$.contributes.conversion[0]');
+  await fs.writeFile(path.join(root,'manifest.json'),JSON.stringify(manifest));
+  await fs.writeFile(absoluteFile,JSON.stringify([graph,graph]));
+  assert.equal(host.reload().errors[0].field,'$[1].id');
+});
+
+test('内置 Java 规则快照复用现有版本格式和特性',async context=>{
+  const userData=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-rule-builtin-'));
+  context.after(()=>fs.rm(userData,{recursive:true,force:true}));
+  const host=createRulePluginHost(userData);
+  const entries=host.snapshot().conversion;
+  assert.equal(entries.length,Object.keys(rules.profiles).length);
+  for(const [version,format] of Object.entries(rules.profiles)){
+    const input={edition:'java',targetGameVersion:version};
+    const result=host.trial('builtin-java','conversion',`java-version-profile-${version}`,input);
+    assert.equal(result.matched,true);
+    assert.deepEqual(result.result,{format,features:rules.versionFeatures(version)});
+    assert.equal(rules.resolveVersionFormat(input),format);
+  }
+  assert.equal(evaluateRuleGraph(entries[0],{...entries[0].scope,edition:'bedrock'}).matched,false);
+});
+
+function appFunctions(names,bindings){
   const source=ts.createSourceFile('app.ts',readFileSync(path.join(__dirname,'../ui/app.ts'),'utf8'),ts.ScriptTarget.Latest,true);
   const declarations=new Map();
   function visit(node){
@@ -23,8 +156,40 @@ function appFunctions(names){
   visit(source);
   assert.equal(declarations.size,names.length);
   const script=`${[...declarations.values()].join('\n')}\n({${names.join(',')}})`;
-  return vm.runInNewContext(ts.transpileModule(script,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText);
+  return vm.runInNewContext(ts.transpileModule(script,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,bindings??{});
 }
+
+test('同号目录项按版别和来源选择正确的已有变体',()=>{
+  const version='1.21.4';
+  const java={edition:'java',distribution:'java',sourceId:'mojang-java',gameVersion:version,channel:'release',revision:'java'};
+  const bedrock={edition:'bedrock',distribution:'bedrock',sourceId:'Mojang/bedrock-samples',gameVersion:version,channel:'release',revision:'base'};
+  const netease={...bedrock,distribution:'netease',sourceId:'netease-configured',revision:'netease',digest:'a'.repeat(64)};
+  const otherBase={...netease,digest:'b'.repeat(64)};
+  const firstLabel=`${version} · 1.21.80 · aaaaaaaaaaaa`,otherLabel=`${version} · 1.21.90 · bbbbbbbbbbbb`;
+  const pickerSources=new Map([[version,{ref:java}],['international',{ref:bedrock}],
+    ['preview',{ref:{...bedrock,channel:'preview',revision:'preview'}}]]);
+  const view={version,edition:'bedrock',versionIds:[version,`java-${version}`,'netease-save','netease-other-base'],variantRefs:[
+    {variantId:version,edition:'bedrock',targetGameVersion:version,sources:[bedrock]},
+    {variantId:`java-${version}`,edition:'java',targetGameVersion:version,sources:[java]},
+    {variantId:'netease-save',edition:'bedrock',targetGameVersion:version,sources:[netease]},
+    {variantId:'netease-other-base',edition:'bedrock',targetGameVersion:version,sources:[otherBase]},
+  ]};
+  const {catalogId,catalogVersionLabel,projectVariantForCatalog}=appFunctions(
+    ['catalogId','catalogSourceIdentity','catalogVersionLabel','sourceEditionOf','projectVariantEdition','projectVariantForCatalog'],{pickerSources});
+  const key=JSON.stringify([netease.sourceId,netease.edition,netease.distribution,netease.gameVersion,netease.channel,netease.revision,netease.digest]);
+  const firstId=catalogId(netease,key),secondId=catalogId(otherBase);
+  assert.equal(firstId,catalogId(netease));
+  assert.notEqual(firstId,secondId);
+  pickerSources.set(firstId,{ref:netease,key,label:firstLabel});
+  pickerSources.set(secondId,{ref:otherBase,label:otherLabel});
+  assert.equal(projectVariantForCatalog(view,version),`java-${version}`);
+  assert.equal(projectVariantForCatalog(view,'international'),version);
+  assert.equal(projectVariantForCatalog(view,firstId),'netease-save');
+  assert.equal(projectVariantForCatalog(view,secondId),'netease-other-base');
+  assert.equal(catalogVersionLabel(netease),firstLabel);
+  assert.equal(catalogVersionLabel(otherBase),otherLabel);
+  assert.equal(projectVariantForCatalog(view,'preview'),undefined);
+});
 
 test('共享版本入口分别按已有项目、转换规则和已知格式筛选',()=>{
   const {projectReleaseCandidates,conversionReleaseCandidates,formatReleaseCandidates,releaseMatches}=appFunctions([
@@ -200,7 +365,7 @@ test('兼容项目请求同名参考贴图时使用已关联的真实本地模�
   const bytes=encodePng(1,1,Uint8Array.of(0,0,255,255)),zip=new Zip(),archive=path.join(temp,'template.zip');
   zip.addFile(key,bytes);zip.writeZip(archive);
   const source=ts.createSourceFile('main.cjs',readFileSync(path.join(__dirname,'../main.cjs'),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
-  const names=['readTemplateSources','templateSource','templateImage'];
+  const names=['readTemplateSources','missingTemplateTab','templateSource','templateImage'];
   const template=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&names.includes(node.name?.text));
   let action;
   function visit(node){
