@@ -1,0 +1,11 @@
+CubeBricks by Lazy-Pillow-Minecraft
+https://github.com/Lazy-Pillow-Minecraft/CubeBricks
+Source revision 3d106c8336c54534679447301c1ae640545fc280
+
+The templates and textures come from src/assets/skin-library. The bundle keeps
+the original external PNGs and the model data. Duplicate embedded PNG copies
+were removed from the models. The preview angles come from
+src/project/skin-live-preview.js.
+
+The source revision does not declare a repository-wide license. Minecraft
+assets belong to their respective rights holders.
