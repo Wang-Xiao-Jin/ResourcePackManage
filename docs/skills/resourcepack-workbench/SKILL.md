@@ -7,7 +7,7 @@ description: 维护 ResourcePackManage 的 Electron 工作台、资源包兼容�
 
 ## 工作台开发
 
-- 优化体验时主动试用，反复测试与调整，只把确实无法自行决定的问题留到最终汇报。
+- 优化体验时在后台主动试用，反复测试与调整，只把确实无法自行决定的问题留到最终汇报。
 - 资源包规范参考中文 Minecraft Wiki《资源包》，版本差异同时对照 Minecraft 官方更新说明。原版文本格式化参考中文 Minecraft Wiki《格式化代码》。
 - 从仓库根目录执行构建 `npm --prefix desktop run build`，执行测试 `npm --prefix desktop test`。
 
