@@ -2,6 +2,15 @@
   "name": "resource-pack-studio",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Wang-Xiao-Jing/ResourcePackManage.git"
+  },
+  "homepage": "https://github.com/Wang-Xiao-Jing/ResourcePackManage#readme",
+  "bugs": {
+    "url": "https://github.com/Wang-Xiao-Jing/ResourcePackManage/issues"
+  },
   "type": "module",
   "scripts": {"dev":"vite --port 1420 --strictPort", "build":"tsc --noEmit && vite build", "tauri":"tauri"},
   "dependencies": {"@tauri-apps/api":"^2", "react":"^19", "react-dom":"^19"},

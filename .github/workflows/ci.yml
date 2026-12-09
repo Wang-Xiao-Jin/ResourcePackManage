@@ -1,0 +1,30 @@
+name: Desktop CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix desktop ci
+
+      - name: Build desktop UI
+        run: npm --prefix desktop run build
+
+      - name: Run unit tests
+        run: npm --prefix desktop test

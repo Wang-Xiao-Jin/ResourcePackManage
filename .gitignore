@@ -5,6 +5,8 @@
 /资源包工作台/
 /工作台原目录-*/
 /.idea/
+/.agents/
+/.codex/
 /run/
 workbench-data/
 工作台数据/
