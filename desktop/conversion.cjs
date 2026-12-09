@@ -177,4 +177,13 @@ async function buildOverlayConversion(root,source,target,from,to){
   return {zip,report,occupied:new Set(zip.getEntries().map(entry=>entry.entryName.toLowerCase()))};
 }
 async function convert(root,source,target,from,to,destination,mode){const actualRoot=await fs.realpath(root),parent=await fs.realpath(path.dirname(destination));const rel=path.relative(actualRoot,parent);if(!(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel)||rel===await resolveDir(actualRoot,'output')))throw localizedError('conversion.error.outputOnly');const build=mode==='overlay'?buildOverlayConversion:buildConversion;const {zip,report,occupied}=await build(root,source,target,from,to);let reportName='工作台转换报告.json';while(occupied.has(reportName.toLowerCase()))reportName='_'+reportName;zip.addFile(reportName,Buffer.from(JSON.stringify(report,null,2)));const bytes=await zip.toBufferPromise();const handle=await fs.open(destination,'wx');try{await handle.writeFile(bytes);}catch(error){await handle.close();await fs.unlink(destination);throw error;}await handle.close();return {destination,review:report.review.length};}
-module.exports={convert,buildConversion,buildOverlayConversion};
+async function previewJavaBedrockConversion(request,dependencies){
+  return require('./java-bedrock-conversion.cjs').previewJavaBedrockConversion(request,dependencies);
+}
+async function exportJavaBedrockConversion(request){
+  return require('./java-bedrock-conversion.cjs').exportJavaBedrockConversion(request);
+}
+function resolveJavaBedrockPreviewResource(request){
+  return require('./java-bedrock-conversion.cjs').resolveJavaBedrockPreviewResource(request);
+}
+module.exports={convert,buildConversion,buildOverlayConversion,previewJavaBedrockConversion,exportJavaBedrockConversion,resolveJavaBedrockPreviewResource};

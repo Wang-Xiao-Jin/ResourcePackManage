@@ -4,9 +4,12 @@ const {randomUUID}=require('node:crypto');
 const Zip=require('adm-zip');
 const {assetKey}=require('./client-assets.cjs');
 const {localizedError}=require('./locales.cjs');
+const {bedrockResourceKey}=require('./paths.cjs');
+const {sourceRef,digestBytes,coverage}=require('./source-catalog.cjs');
 
 const megabyte=1024*1024;
 const textLimit=4*megabyte, mediaLimit=16*megabyte, importLimit=64*megabyte;
+const modelResourceLimit=key=>key.toLowerCase().endsWith('.bbmodel')?importLimit:textLimit;
 const nameAllowed=name=>!!name&&!/[. ]$|[<>:"/\\|?*\x00-\x1f]/.test(name)&&
   !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
 const templateKey=key=>assetKey(key)&&key.split('/').length>=3&&
@@ -113,27 +116,68 @@ function archiveName(entries,file){
   }
   return path.basename(file);
 }
-async function archiveSource(file){
+function archiveGameVersion(entries){
+  const versions=new Set();
+  for(const [key,entry] of entries){
+    if(!/(?:^|\/)version\.json$/.test(key))continue;
+    try{
+      const metadata=JSON.parse(archiveBytes(entry,modMetadataLimit).toString('utf8').replace(/^\uFEFF/,''));
+      if(Number.isInteger(metadata.world_version)&&typeof metadata.id==='string'&&metadata.id.trim())versions.add(metadata.id.trim());
+    }catch{}
+  }
+  return versions.size===1?[...versions][0]:'unknown';
+}
+async function archiveSource(file,options={}){
   if(!file)return null;
   let actual,stat;
   try{actual=await cleanSourcePath(file,false);stat=await fs.lstat(actual);}
   catch(error){if(notFound(error))return null;throw error;}
-  const signature=[stat.mtimeMs,stat.ctimeMs,stat.size].join(':');
+  const algorithm=options.ref?.sourceId==='mojang-java'?'sha1':'sha256';
+  const signature=[stat.mtimeMs,stat.ctimeMs,stat.size,algorithm].join(':');
   let cached=archives.get(actual);
   if(cached?.signature!==signature){
-    const zip=new Zip(await readFile(actual,256*megabyte));
+    const bytes=await readFile(actual,256*megabyte),zip=new Zip(bytes);
     const entries=templateArchiveEntries(zip);
-    cached={signature,name:archiveName(entries,actual),keys:[...entries.keys()].filter(templateKey),
-      async read(key,limit){return templateKey(key)?archiveBytes(entries.get(key),limit):null;}};
+    cached={signature,name:archiveName(entries,actual),entries,gameVersion:archiveGameVersion(entries),digest:digestBytes(bytes,algorithm)};
   }
   archives.delete(actual);archives.set(actual,cached);
   if(archives.size>2)archives.delete(archives.keys().next().value);
-  return cached;
+  const edition=options.edition??'java',accept=edition==='bedrock'?bedrockResourceKey:templateKey;
+  const groups=new Map();
+  for(const entry of cached.entries.keys()){
+    const parts=entry.split('/');
+    for(let index=0;index<parts.length;index++){
+      const key=parts.slice(index).join('/');
+      if(!accept(key))continue;
+      const root=parts.slice(0,index).join('/');
+      if(!groups.has(root))groups.set(root,new Map());
+      groups.get(root).set(key,entry);
+      break;
+    }
+  }
+  const roots=[...groups.keys()].sort();
+  const root=options.root??(roots.includes('')?'':roots.length===1?roots[0]:null);
+  const selected=groups.get(root)??new Map(),keys=[...selected.keys()];
+  const ref=sourceRef({sourceId:actual,edition,distribution:'local',channel:'local',
+    gameVersion:options.gameVersion&&options.gameVersion!=='unknown'?options.gameVersion:cached.gameVersion,
+    revision:cached.digest,digest:cached.digest,...options.ref});
+  if(ref.digest!==cached.digest)throw new Error('Source digest mismatch');
+  if(options.verifyEntries&&!cached.verifiedEditions?.has(edition)){
+    for(const group of groups.values()){
+      for(const entry of group.values())archiveBytes(cached.entries.get(entry),importLimit);
+    }
+    (cached.verifiedEditions??=new Set()).add(edition);
+  }
+  return {name:cached.name,keys,ref,root,roots,path:actual,
+    reason:!roots.length?'no-resources':!groups.has(root)?'select-root':null,coverage:coverage(ref,keys),
+    locate:key=>selected.has(key)?{ref,path:selected.get(key)}:null,
+    async read(key,limit=importLimit){return archiveBytes(cached.entries.get(selected.get(key)),limit);}};
 }
 async function directorySource(directory){
   const root=await cleanSourcePath(directory,true),assets=path.join(root,'assets');
   try{await cleanSourcePath(assets,true);}catch(error){if(notFound(error))throw localizedError('resource.templateAssetsRoot');throw error;}
   const keys=new Set();
+  const contentRevisions=new Map();
   let count=0;
   async function scan(folder,prefix){
     for await(const item of await fs.opendir(folder)){
@@ -141,11 +185,18 @@ async function directorySource(directory){
       if(++count>archiveEntryLimit)throw localizedError('project.error.importSize');
       const key=prefix+'/'+item.name,child=path.join(folder,item.name);
       if(item.isDirectory())await scan(await cleanSourcePath(child,true),key);
-      else if(item.isFile()&&templateKey(key))keys.add(key);
+      else if(item.isFile()&&templateKey(key)){
+        keys.add(key);
+        if(/\.(?:json|material|bbmodel)$/i.test(key)){
+          const stat=await fs.lstat(child);
+          contentRevisions.set(key,`${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
+        }
+      }
     }
   }
   await scan(assets,'assets');
-  return {name:path.basename(root),keys:[...keys],read:(key,limit)=>keys.has(key)?readDirectoryTemplate(root,key,limit):null};
+  return {name:path.basename(root),keys:[...keys],contentRevision:key=>contentRevisions.get(key),
+    read:(key,limit)=>keys.has(key)?readDirectoryTemplate(root,key,limit):null};
 }
 async function readDirectoryTemplate(root,key,limit){
   if(!templateKey(key))return null;
@@ -158,22 +209,33 @@ async function resolveTemplateReaders(ids,resolve,name){
   const results=await Promise.all([...new Set(ids)].map(async id=>{
     try{
       const source=await resolve(id);
-      if(!source)throw localizedError('resource.error.templateUnavailable');
-      return {id,source};
-    }catch(error){return {id,error:error.message,name:name(id)};}
+      if(!source)return {id,status:'notReady',error:localizedError('resource.error.templateUnavailable').message,name:name(id)};
+      return {id,source,status:'ready',name:name(id)};
+    }catch(error){return {id,status:'unreadable',error:error.message,name:name(id)};}
   }));
-  return {ready:results.filter(item=>item.source),issues:results.filter(item=>!item.source)};
+  const ready=results.filter(item=>item.source),issues=results.filter(item=>!item.source);
+  const status=!results.length?'noSources':!ready.length?'unavailable':issues.length?'partial':'ready';
+  return {ready,issues,status,sources:results.map(({id,name,status,error,source})=>({
+    id,name,status,...(error?{error}:{}),...(source?.ref?{ref:source.ref}:{})
+  }))};
 }
 function mixTemplateSources(sources){
-  const hits=new Map(),readers=new Map();
+  const hits=new Map(),chains=new Map();
   for(const {id,source} of sources){
-    readers.set(id,source);
-    for(const key of source.keys)if(templateKey(key)&&!hits.has(key))hits.set(key,id);
+    for(const key of source.keys){
+      if(!templateKey(key)&&!(source.ref?.edition==='bedrock'&&bedrockResourceKey(key)))continue;
+      if(!hits.has(key))hits.set(key,source);
+      if(!chains.has(key))chains.set(key,[]);
+      chains.get(key).push({id,...(source.locate?.(key)??{ref:source.ref??null,path:key}),
+        selectedRoot:source.root,
+        revision:source.notesRevision??source.ref?.revision,contentRevision:source.contentRevision?.(key)});
+    }
   }
-  return {keys:[...hits.keys()],sourceIds:Object.fromEntries(hits),read(key,limit){
-    return readers.get(hits.get(key))?.read(key,limit)??null;
+  return {keys:[...hits.keys()],sourceIds:Object.fromEntries([...chains].map(([key,chain])=>[key,chain[0].id])),locate:key=>chains.get(key)?.[0]??null,
+    coverageChain:key=>chains.get(key)??[],read(key,limit){
+    return hits.get(key)?.read(key,limit)??null;
   },async readWithSidecar(key,limit){
-    const selected=readers.get(hits.get(key));
+    const selected=hits.get(key);
     if(!selected)return {bytes:null,sidecar:null};
     const bytes=await selected.read(key,limit),sidecar=/\.png$/i.test(key)?await selected.read(key+'.mcmeta',textLimit):null;
     return {bytes,sidecar};
@@ -265,4 +327,4 @@ function previewBytes(key,bytes){
   }
   return {kind};
 }
-module.exports={archiveSource,directorySource,readDirectoryTemplate,resolveTemplateReaders,mixTemplateSources,templateArchiveEntries,limitedArchiveEntries,externalSources,templateKey,resourceKind,previewBytes,textExtension,textLimit,mediaLimit,importLimit,cleanSourcePath,assertExternalDirectory,readFile};
+module.exports={archiveSource,directorySource,readDirectoryTemplate,resolveTemplateReaders,mixTemplateSources,templateArchiveEntries,limitedArchiveEntries,externalSources,templateKey,resourceKind,previewBytes,textExtension,textLimit,mediaLimit,importLimit,modelResourceLimit,cleanSourcePath,assertExternalDirectory,readFile};

@@ -1,12 +1,13 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
+const localTextureExtensions=['png','ase','aseprite','rpmtex'];
 
 function localTextureAccess(denied){
   const authorized=new Set();
   const writes=new Map();
   async function normalize(file){
-    if(typeof file!=='string'||!path.isAbsolute(file)||!/\.(png|ase|aseprite)$/i.test(file))throw denied();
+    if(typeof file!=='string'||!path.isAbsolute(file)||!localTextureExtensions.includes(path.extname(file).slice(1).toLowerCase()))throw denied();
     const absolute=path.resolve(file);
     const canonical=path.join(await fs.realpath(path.dirname(absolute)),path.basename(absolute));
     const stat=await fs.lstat(canonical).catch(error=>{if(error.code!=='ENOENT')throw error;});
@@ -23,7 +24,8 @@ function localTextureAccess(denied){
     async authorize(file){const resolved=await normalize(file);authorized.add(key(resolved));return resolved;},
     requirePath,
     async write(file,bytes){
-      const resolved=await requirePath(file),temp=path.join(path.dirname(resolved),`${randomUUID()}.tmp`);
+      const resolved=await requirePath(file);
+      const temp=path.join(path.dirname(resolved),`${randomUUID()}${/\.rpmtex$/i.test(resolved)?'.rpmtex':''}.tmp`);
       const identity=key(resolved);
       const write=(writes.get(identity)??Promise.resolve()).catch(()=>{}).then(async()=>{
         try{
@@ -40,4 +42,4 @@ function localTextureAccess(denied){
   };
 }
 
-module.exports={localTextureAccess};
+module.exports={localTextureAccess,localTextureExtensions};

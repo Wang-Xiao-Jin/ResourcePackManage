@@ -8,7 +8,10 @@ const manifest = 'resourcepack.project.json';
 const {profiles:versions,packFields}=require('./official.cjs');
 const {versionFeatures,resolveVersionFormat,normalizeFormatTuple,compareFormat,classifyResourceIcon,overlayDirectory}=require('./version-rules.cjs');
 const {decodePng,encodePng}=require('./tools/codec.cjs');
-const {archiveSource,templateKey,textExtension,limitedArchiveEntries,assertExternalDirectory,importLimit,cleanSourcePath,readFile:readSourceFile}=require('./resource-sources.cjs');
+const {variantRef,sourceRef}=require('./source-catalog.cjs');
+const {bedrockResourceKey,variantDirectory}=require('./paths.cjs');
+const {normalizeProjectNotes,collectProjectSourceRevisions,markProjectSourcesMissing}=require('./project-notes.cjs');
+const {archiveSource,templateKey,textExtension,limitedArchiveEntries,assertExternalDirectory,importLimit,modelResourceLimit,cleanSourcePath,readFile:readSourceFile}=require('./resource-sources.cjs');
 class OperationError extends Error {
   constructor(step, target, cause) {
     super(cause.message, {cause});
@@ -25,13 +28,13 @@ function segment(name) {
   return name;
 }
 function clean(relative) { return relative.split('/').map(segment).join('/'); }
-const privateTextureKey=key=>/(?:^|\/)\.rpm-projects(?:\/|$)|\.rpmtex(?:\.meta\.json)?$/i.test(key);
+const privateTextureKey=key=>/(?:^|\/)\.rpm-projects(?:\/|$)|\.rpmtex(?:\.meta\.json|(?:\.[a-f0-9-]{36})?\.tmp)?$/i.test(key);
 function isPackKey(key) {
   if(privateTextureKey(key))return false;
   const name = key.split('/').pop()?.toLowerCase() || '';
   if (name === '.ds_store' || name === 'thumbs.db' || name === 'desktop.ini') return false;
   const overlay=/^([^/]+)\/assets\/.+/.exec(key);
-  return key === 'pack.mcmeta' || key === 'pack.png' || key.startsWith('assets/') || !!overlay&&overlayDirectory(overlay[1]);
+  return key === 'pack.mcmeta' || key === 'pack.png' || key.startsWith('assets/') || /^(?:models|geo)\/.+\.(?:json|bbmodel)$/i.test(key) || !!overlay&&overlayDirectory(overlay[1]);
 }
 const LAYOUT = { logs: ['logs', '日志'], resources: ['resources', '资源'], versions: ['versions', '版本'], output: ['output', '输出'] };
 async function resolveDir(root, kind) {
@@ -57,6 +60,39 @@ async function regular(base, relative) {
   check(actual.startsWith(root+path.sep), 'project.error.outsideResources');
   return actual;
 }
+async function exportableKeys(base,keys){
+  const privateNotes=new Set(),legacyNotesDirs=new Set();
+  const candidates=keys.filter(key=>!privateTextureKey(key));
+  for(const key of candidates){
+    if(path.posix.basename(key).toLowerCase()!=='model.project.json')continue;
+    let model;
+    try{model=JSON.parse(await fs.readFile(await regular(base,key),'utf8'));}
+    catch(error){if(error instanceof SyntaxError)continue;throw error;}
+    if(model?.kind!=='model-project'||![1,2].includes(model.schema)||!Array.isArray(model.models))continue;
+    legacyNotesDirs.add(path.posix.join(path.posix.dirname(key),'notes').toLowerCase());
+    for(const entry of model.models){
+      if(typeof entry?.notes!=='string'||entry.notes.includes('\\')||
+        entry.notes.split('/').some(part=>!part||part==='.'||part==='..'))continue;
+      privateNotes.add(path.posix.join(path.posix.dirname(key),entry.notes).toLowerCase());
+    }
+  }
+  const included=[];
+  for(const key of candidates){
+    const name=path.posix.basename(key);
+    if(privateNotes.has(key.toLowerCase())||
+      (legacyNotesDirs.has(path.posix.dirname(key).toLowerCase())&&/^[a-f0-9-]{36}\.json$/i.test(name)))continue;
+    if(/^[a-f0-9-]{36}\.tmp$/i.test(name)){
+      const file=await fs.open(await regular(base,key),'r');
+      try{
+        const header=Buffer.alloc(8);
+        await file.read(header);
+        if(header.toString('ascii')==='RPMTEX\0\x01')continue;
+      }finally{await file.close();}
+    }
+    included.push(key);
+  }
+  return included;
+}
 async function sourceInfo(file, kind) {
   return at(t('project.step.readSource'),file,async()=>{
     let read, keys;
@@ -74,22 +110,35 @@ async function sourceInfo(file, kind) {
     return {keys,read,format:meta.pack.pack_format??normalizeFormatTuple(meta.pack.min_format),description:meta.pack.description};
   });
 }
-async function create({root,name,description='',version,format=versions[version],source,kind}) {
+async function create({root,name,description='',version,format=versions[version],source,kind,variantSource,sourceRoot}) {
   const owned=[];
   async function dir(target){await at(t('project.step.createDirectory'),target,()=>fs.mkdir(target));owned.push([target,true]);}
   async function write(target,data){await at(t('project.step.writeFile'),target,async()=>{const handle=await fs.open(target,'wx');owned.push([target,false]);try{await handle.writeFile(data);}finally{await handle.close();}});}
-  const pack=path.join(root,'versions',segment(version));
+  const bedrock=variantSource?.edition==='bedrock';
+  const pack=path.join(root,'versions',variantDirectory(bedrock?'bedrock':'java',segment(version)));
   try {
     await at(t('project.step.checkLocation'),root,async()=>{
-      segment(name);segment(version);if(!source)packFields(format);
+      segment(name);segment(version);if(!source&&!bedrock)packFields(format);
       if(source && kind==='folder'){const rel=path.relative(await fs.realpath(source),root);check(rel.startsWith('..'+path.sep)||rel==='..'||path.isAbsolute(rel),'project.error.nestedProject');}
       try {check(!(await fs.readdir(root)).length,'project.error.folderNotEmpty');}catch(error){if(error.code!=='ENOENT')throw error;await dir(root);}
     });
     const input=source?await sourceInfo(source,kind):null;
-    for(const folder of ['logs','resources','versions','output'])await dir(path.join(root,folder));await dir(pack);
+    for(const folder of ['logs','resources','versions','output'])await dir(path.join(root,folder));
+    if(bedrock)await dir(path.dirname(pack));
+    await dir(pack);
     if(input){const dirs=new Set(['']); for(const key of input.keys){const parts=clean(key).split('/');parts.pop();let parent='';for(const part of parts){parent=parent?parent+'/'+part:part;if(!dirs.has(parent)){await dir(path.join(pack,parent));dirs.add(parent);}}await write(path.join(pack,key),await at(t('project.step.readAsset'),key,()=>input.read(key)));}}
-    else {await dir(path.join(pack,'assets'));await write(path.join(pack,'pack.mcmeta'),JSON.stringify({pack:{...packFields(format),description}},null,2));}
-    await write(path.join(root,'logs','operations.jsonl'),event(version,source?t('project.log.import'):t('project.log.create')));await write(path.join(root,manifest),JSON.stringify({schema:2,name,version,variants:{[version]:{}}},null,2));
+    else if(bedrock){
+      const engine=/^\d+\.\d+(?:\.\d+)?/.exec(version)?.[0].split('.').map(Number)??[1,0,0];
+      while(engine.length<3)engine.push(0);
+      await write(path.join(pack,'manifest.json'),JSON.stringify({format_version:2,
+        header:{name,description,uuid:randomUUID(),version:[1,0,0],min_engine_version:engine},
+        modules:[{type:'resources',uuid:randomUUID(),version:[1,0,0]}]},null,2));
+    }else {await dir(path.join(pack,'assets'));await write(path.join(pack,'pack.mcmeta'),JSON.stringify({pack:{...packFields(format),description}},null,2));}
+    const variant=bedrock?{ref:{variantId:version,targetGameVersion:version,edition:'bedrock',
+      sources:[{...variantSource,selectedRoot:sourceRoot}]}}:
+      variantSource?.edition==='java'&&variantSource.gameVersion===version?
+        {ref:variantRef({variantId:version,targetGameVersion:version,sources:[variantSource]})}:{};
+    await write(path.join(root,'logs','operations.jsonl'),event(version,source?t('project.log.import'):t('project.log.create')));await write(path.join(root,manifest),JSON.stringify({schema:2,projectId:randomUUID(),name,version,variants:{[version]:variant}},null,2));
     return root;
   } catch(error){for(const [target,isDir] of owned.reverse()){try{if(isDir) await fs.rmdir(target);else await fs.unlink(target);}catch(cleanup){error.message+=t('project.error.cleanup',{path:target,detail:cleanup.message});if(error.diagnostic)error.diagnostic.message=error.message;}}throw error;}
 }
@@ -98,11 +147,39 @@ function event(version,action,detail=''){return JSON.stringify({time:new Date().
 async function folder(root,key){const dir=path.join(root,clean(key));const actual=await fs.realpath(dir);check(actual===path.join(await fs.realpath(root),clean(key)),'project.error.linkedSubfolder',{path:key});return dir;}
 async function log(root,version,action,detail){const dir=await folder(root,await resolveDir(root,'logs'));const file=path.join(dir,'operations.jsonl');try{check((await fs.lstat(file)).isFile(),'project.error.invalidLogFile');}catch(error){if(error.code!=='ENOENT')throw error;}await fs.appendFile(file,event(version,action,detail));}
 function state(meta){if(meta.schema===undefined)return meta;check(meta.schema===2&&Object.hasOwn(meta.variants,meta.version),'project.error.invalidState');return meta.variants[meta.version];}
-async function activeBase(root,meta){return folder(root,meta.schema===2?await resolveDir(root,'versions')+'/'+segment(meta.version):'pack');}
-async function resources(root,meta,ignoreLinks=false){meta=meta||await metadata(root);const config=state(meta);const files=new Map();async function layer(dir,origin){for(const key of await walk(dir,'',ignoreLinks))if(isPackKey(key))files.set(key,{dir,origin});}
- if(meta.schema===2){await layer(await folder(root,await resolveDir(root,'resources')),'shared');for(const key of config.exclude||[])files.delete(key);}
+function variant(meta,id=meta.version){
+  if(meta.schema===2)check(Object.hasOwn(meta.variants,id),'project.error.unownedVersion');
+  const ref=meta.variants?.[id]?.ref;
+  if(ref!==undefined)check(ref?.variantId===id,'project.error.invalidState');
+  const normalized=variantRef(ref??{variantId:id,targetGameVersion:id});
+  normalized.sources=normalized.sources.map((source,index)=>{
+    const selectedRoot=ref.sources[index].selectedRoot;
+    return typeof selectedRoot==='string'?{...source,selectedRoot}:source;
+  });
+  return normalized;
+}
+async function projectVariants(root){
+  const meta=await metadata(root);
+  return (meta.schema===2?Object.keys(meta.variants):[meta.version]).map(id=>variant(meta,id));
+}
+const resourceKey=(key,edition)=>typeof key==='string'&&!privateTextureKey(key)&&(edition==='bedrock'?bedrockResourceKey(key):isPackKey(key));
+function requireJava(meta){check(variant(meta).edition==='java','project.error.invalidVersion');}
+async function activeBase(root,meta){
+  const ref=variant(meta);
+  return folder(root,meta.schema===2?await resolveDir(root,'versions')+'/'+variantDirectory(ref.edition,segment(ref.variantId)):'pack');
+}
+async function resources(root,meta,ignoreLinks=false,publishing=false){meta=meta||await metadata(root);const config=state(meta),ref=variant(meta);
+ const files=new Map(),chains=new Map(),accept=ref.edition==='bedrock'?bedrockResourceKey:isPackKey;
+ async function layer(dir,origin){const keys=await walk(dir,'',ignoreLinks);for(const key of publishing?await exportableKeys(dir,keys):keys)if(accept(key)&&!privateTextureKey(key)){
+   files.set(key,{dir,origin});chains.set(key,[origin,...(chains.get(key)??[])]);
+ }}
+ if(meta.schema===2&&ref.edition==='java'){await layer(await folder(root,await resolveDir(root,'resources')),'shared');for(const key of config.exclude||[]){files.delete(key);chains.delete(key);}}
  await layer(await activeBase(root,meta),'version');
- return {keys:[...files.keys()],files,async read(key){check(files.has(key),'project.error.missingResource',{path:key});return fs.readFile(await regular(files.get(key).dir,key));}};
+ return {keys:[...files.keys()],files,coverageChain:key=>chains.get(key)??[],async read(key,limit){
+   check(files.has(key),'project.error.missingResource',{path:key});
+   const file=await regular(files.get(key).dir,key);
+   return limit===undefined?fs.readFile(file):bounded(file,limit);
+ }};
 }
 const textureProjectKey=key=>/^assets\/[a-z0-9_.-]+\/textures\/.+\.png$/.test(key);
 function editableResourcePng(key){
@@ -167,10 +244,23 @@ async function listAssetDirs(baseDir){
   }
   return {namespaces,folders,resourceDirectories};
 }
-async function inspect(root){
-  const meta=await metadata(root),config=state(meta);
+async function inspect(root,meta){
+  meta??=await metadata(root);
+  const {projectId}=meta,config=state(meta);
   return at(t('project.step.readResources'),root,async()=>{
     const input=await resources(root,meta,true);
+    const ref=variant(meta),variantRefs=(meta.schema===2?Object.keys(meta.variants):[meta.version]).map(id=>variant(meta,id));
+    if(ref.edition==='bedrock'){
+      const entries=[];
+      for(const [key,{dir,origin}] of input.files){
+        const stat=await fs.lstat(path.join(dir,key)),entry=describeResource(key,origin,stat.size,false);
+        entries.push({...entry,revision:resourceRevision(origin,stat),capabilities:Object.fromEntries(Object.keys(entry.capabilities).map(name=>[name,false]))});
+      }
+      const directories=[...new Set(input.keys.flatMap(key=>key.split('/').slice(0,-1).map((_,index)=>key.split('/').slice(0,index+1).join('/'))))].sort();
+      return {root,projectId,name:meta.name,author:meta.author||'',hasCover:input.files.has('pack_icon.png'),overlays:[],
+        version:meta.version,edition:ref.edition,variantRefs,legacy:false,versionIds:variantRefs.map(item=>item.variantId),
+        scope:'',present:input.keys.filter(key=>/\.png$/i.test(key)).sort(),template:false,missing:[],namespaces:[],folders:[],directories,entries};
+    }
     const present=input.keys.filter(key=>key.startsWith('assets/')&&key.endsWith('.png')).sort(),have=new Set(present);
     const missing=(config.template||[]).filter(key=>!have.has(key)).sort();
     const bases=[await activeBase(root,meta)];
@@ -202,13 +292,14 @@ async function inspect(root){
     try{overlays=overlayEntries(JSON.parse((await input.read('pack.mcmeta')).toString('utf8').replace(/^\uFEFF/,'')));}catch{}
     const validOverlays=new Set(overlays.map(entry=>entry?.directory));
     const directories=[...directoryKeys].filter(key=>key==='assets'||key.startsWith('assets/')||validOverlays.has(key.split('/')[0])).sort();
-    return {root,name:meta.name,author:meta.author||'',hasCover:input.files.has('pack.png'),overlays,version:meta.version,legacy:meta.schema!==2,versionIds:meta.schema===2?Object.keys(meta.variants):[meta.version],scope:config.scope||'',present,template:Array.isArray(config.template),missing,namespaces:sortedNamespaces,folders:[...folders].sort(),directories,entries};
+    return {root,projectId,name:meta.name,author:meta.author||'',hasCover:input.files.has('pack.png'),overlays,version:meta.version,edition:ref.edition,variantRefs,legacy:meta.schema!==2,versionIds:variantRefs.map(item=>item.variantId),scope:config.scope||'',present,template:Array.isArray(config.template),missing,namespaces:sortedNamespaces,folders:[...folders].sort(),directories,entries};
   });
 }
 async function createAssetDir(root,namespace,parts){
   validateNamespace(namespace);
   for(const name of parts)segment(name);
   const meta=await metadata(root);
+  requireJava(meta);
   state(meta);
   let target=await activeBase(root,meta);
   for(const name of ['assets',namespace,'textures',...parts]){
@@ -235,11 +326,118 @@ async function withManifestWrite(root,action){
   try{return await pending;}finally{if(manifestWrites.get(identity)===tail)manifestWrites.delete(identity);}
 }
 async function updateManifest(root,change){
-  const meta=await metadata(root),patch=typeof change==='function'?change(meta):change;
+  const meta=await metadata(root),patch=typeof change==='function'?await change(meta):change;
   if(!patch)return;
-  await at(t('project.step.saveSettings'),path.join(root,manifest),()=>atomicTextureWrite(path.join(root,manifest),Buffer.from(JSON.stringify({...meta,...patch},null,2))));
+  const saved={...meta,...patch};
+  saved.projectId??=randomUUID();
+  if(saved.schema===2)saved.variants=Object.fromEntries(Object.entries(saved.variants).map(([id,config])=>
+    [id,{...config,ref:variant(saved,id)}]));
+  await at(t('project.step.saveSettings'),path.join(root,manifest),()=>atomicTextureWrite(path.join(root,manifest),Buffer.from(JSON.stringify(saved,null,2))));
 }
 const update=(root,change)=>withManifestWrite(root,()=>updateManifest(root,change));
+const projectNotesParts=['.rpm-projects','notes.json'];
+const projectNotesLimit=16*1024*1024;
+async function readNotesFile(root){
+  let bytes;
+  try{bytes=await optionalFile(await safeTarget(root,projectNotesParts),projectNotesLimit);}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  return bytes?JSON.parse(bytes.toString('utf8')):null;
+}
+function notesWithProjectId(notes,projectId){
+  if(!projectId)return notes;
+  const refs=notes.notes.flatMap(note=>note.targets);
+  for(const marker of notes.markers)refs.push(marker.sourceRef,marker.targetRef,marker.originalSourceRef,marker.originalTargetRef);
+  for(const ref of refs)if(ref&&(path.posix.isAbsolute(ref.projectId)||path.win32.isAbsolute(ref.projectId)))ref.projectId=projectId;
+  return normalizeProjectNotes(notes);
+}
+function notesForManifest(data,meta){
+  return notesWithProjectId(markProjectSourcesMissing(data,meta.removedNoteSourceRevisions),meta.projectId);
+}
+async function readProjectNotes(root){
+  const meta=await metadata(root);
+  return notesForManifest(await readNotesFile(root),meta);
+}
+async function saveProjectNotes(root,dataOrUpdater){
+  return withManifestWrite(root,async()=>{
+    const meta=await metadata(root);
+    const current=notesForManifest(await readNotesFile(root),meta);
+    const input=typeof dataOrUpdater==='function'?await dataOrUpdater(current):dataOrUpdater;
+    const projectId=meta.projectId??randomUUID();
+    const data=notesWithProjectId(normalizeProjectNotes(input),projectId);
+    const bytes=Buffer.from(JSON.stringify(data,null,2));
+    check(bytes.length<=projectNotesLimit,'project.error.unsafeFile');
+    if(!meta.projectId)await updateManifest(root,{projectId});
+    await atomicTextureWrite(await safeTarget(root,projectNotesParts,true),bytes);
+    return notesForManifest(data,{...meta,projectId});
+  });
+}
+async function readCreator(root,version){
+  const meta=await metadata(root);
+  check(meta.schema===2&&Object.hasOwn(meta.variants,version),'project.error.unownedVersion');
+  return meta.variants[version].creator??{schema:1,models:[]};
+}
+async function saveCreatorEntry(root,version,entry){
+  await update(root,meta=>variantChange(meta,version,current=>{
+    const creator=current.creator??{schema:1,models:[]};
+    const models=creator.models.filter(model=>model.id!==entry.id);
+    models.push(entry);
+    return {creator:{...creator,schema:1,models}};
+  }));
+}
+async function writeCreatorModelBatch(root,version,{model,textures,entry},finish){
+  const result=await withTextureLock(root,()=>withManifestWrite(root,async()=>{
+    const {modelError}=require('./models/ir.cjs');
+    const {writeModelBatch}=require('./models/model-project.cjs');
+    const canonical=await fs.realpath(root),meta=await metadata(canonical);
+    if(meta.schema!==2||meta.version!==version||!Object.hasOwn(meta.variants,version))throw modelError('conflict');
+    const current=state(meta),creator=current.creator??{schema:1,models:[]};
+    const models=[...creator.models],index=models.findIndex(item=>item.id===entry.id);
+    if(index<0)models.push(entry);
+    else models[index]=entry;
+    const writes=[];
+    const targets=new Set();
+    const addResource=(ctx,bytes)=>{
+      const target=path.join(ctx.base,...ctx.parts);
+      const identity=target.toLowerCase();
+      if(targets.has(identity))throw modelError('conflict');
+      targets.add(identity);
+      writes.push({target,bytes,prepare:()=>safeTarget(ctx.base,ctx.parts,true)});
+    };
+    let modelBytes;
+    if(model){
+      if(!/\.(json|bbmodel)$/i.test(model.key))throw modelError('invalidPath');
+      const ctx=await resourceContext(canonical,version,model.key,meta);
+      if(!ctx.file)throw modelError('conflict');
+      const limit=modelResourceLimit(model.key);
+      const previous=await bounded(ctx.file,limit);
+      if(!previous.equals(model.original))throw modelError('conflict');
+      const {bom,eol}=decodeText(previous);
+      modelBytes=Buffer.from((bom?'\uFEFF':'')+model.text.replace(/\r\n|\r|\n/g,eol));
+      if(modelBytes.length>limit)throw modelError('invalidPath');
+      addResource(ctx,modelBytes);
+    }
+    for(const {sheet,png} of textures){
+      if(!editableResourcePng(sheet.png))throw modelError('invalidPath');
+      const ctx=await resourceContext(canonical,version,sheet.png,meta);
+      if(!textureProjectKey(sheet.png)&&!ctx.file)throw modelError('invalidPath');
+      addResource(ctx,png.bytes);
+    }
+    const keys=new Set(textures.map(({sheet})=>sheet.png));
+    const next={
+      ...meta,
+      ...variantChange(meta,version,()=>({
+        creator:{...creator,schema:1,models},
+        ...(current.exclude&&{exclude:current.exclude.filter(key=>!keys.has(key))}),
+      })),
+    };
+    const target=path.join(canonical,manifest);
+    await optionalFile(target);
+    writes.push({target,bytes:Buffer.from(JSON.stringify(next,null,2))});
+    return writeModelBatch(writes,()=>finish(modelBytes));
+  }));
+  for(const {sheet} of textures)await log(root,version,t('project.log.saveTexture'),`${version} · ${sheet.png}`).catch(()=>{});
+  return result;
+}
 function variantChange(meta,version,change){
   check(meta.schema===2&&Object.hasOwn(meta.variants,version),'project.error.unownedVersion');
   const current=meta.variants[version];
@@ -257,14 +455,21 @@ function defaultResourceTabs(sourceIds=['official']){
     {id:'template-full',kind:'template',mode:'full',sourceIds}];
 }
 function resourceTabConfig(meta){
-  const variant=state(meta),sources=Array.isArray(meta.templateSources)?meta.templateSources:[];
+  const variant=state(meta),sources=Array.isArray(meta.templateSources)?
+    meta.templateSources.map(({revision,...source})=>source):[];
   const sourceIds=[...(variant.templateSourceIds??[]),'official'];
   const legacyDirectoryMigrated=meta.legacyDirectoryMigrated===true||Object.values(meta.variants??{}).some(entry=>entry.templateSourceIds!==undefined);
   return {sources,tabs:Array.isArray(variant.resourceTabs)?variant.resourceTabs:null,defaults:defaultResourceTabs(sourceIds),migrated:variant.templateSourceIds!==undefined,legacyDirectoryMigrated};
 }
-async function readResourceTabConfig(root,version){
-  const meta=await metadata(root);check(meta.version===version,'project.contextChanged');
-  return resourceTabConfig(meta);
+async function readResourceTabConfig(root,version,allowInactive=false){
+  const meta=await metadata(root);
+  check(meta.version===version||allowInactive&&meta.schema===2&&Object.hasOwn(meta.variants,version),'project.contextChanged');
+  return resourceTabConfig({...meta,version});
+}
+async function readTemplateSourceRevision(root,id){
+  const meta=await metadata(root);
+  return Object.hasOwn(meta.templateDirectoryRevisions??{},id)?meta.templateDirectoryRevisions[id]:
+    meta.templateSources?.find(source=>source.id===id)?.revision;
 }
 async function saveResourceTabs(root,version,tabs){
   await update(root,meta=>{
@@ -276,24 +481,44 @@ async function saveResourceTabs(root,version,tabs){
       check(validTemplateId(tab?.id)&&tab.id!=='inspector'&&!ids.has(tab.id),'resource.templateInvalidConfig');ids.add(tab.id);
       if(tab.kind==='pack')return {id:tab.id,kind:tab.kind};
       check(tab.kind==='template'&&['missing','full'].includes(tab.mode)&&Array.isArray(tab.sourceIds)&&tab.sourceIds.every(id=>available.has(id)),'resource.templateInvalidConfig');
-      return {id:tab.id,kind:tab.kind,mode:tab.mode,sourceIds:[...new Set(tab.sourceIds)]};
+      const normalized={id:tab.id,kind:tab.kind,mode:tab.mode,sourceIds:[...new Set(tab.sourceIds)]};
+      if(tab.officialRef!=null){
+        try{normalized.officialRef=sourceRef(tab.officialRef);}
+        catch{throw localizedError('resource.templateInvalidConfig');}
+        const {edition,distribution,sourceId}=normalized.officialRef;
+        check(edition==='java'?distribution==='java'&&sourceId==='mojang-java':
+          distribution==='netease'?sourceId==='netease-configured':distribution==='bedrock'&&sourceId==='Mojang/bedrock-samples',
+        'resource.templateInvalidConfig');
+      }
+      return normalized;
     });
     return variantChange(meta,version,()=>({resourceTabs:normalized}));
   });
   return readResourceTabConfig(root,version);
 }
 async function updateTemplateSources(root,version,{upsert=[],remove=[],legacy,legacyDirectories=[]}){
-  await update(root,meta=>{
+  await update(root,async meta=>{
     check(meta.version===version,'project.contextChanged');
     if(meta.schema!==2)return;
     const current=resourceTabConfig(meta),sources=new Map(current.sources.map(source=>[source.id,source]));
+    const revisions=new Map(Object.entries(meta.templateDirectoryRevisions??{}));
+    for(const source of meta.templateSources??[])if(source.revision&&!revisions.has(source.id))revisions.set(source.id,source.revision);
     if(legacy&&current.migrated)return;
     const imports=legacy&&!current.legacyDirectoryMigrated?legacyDirectories.filter(source=>!sources.has(source.id)):[];
     for(const source of [...imports,...upsert]){
       check(validTemplateId(source.id)&&source.id!=='official'&&['directory','zip','jar'].includes(source.kind)&&typeof source.name==='string'&&path.isAbsolute(source.path),'resource.templateInvalidConfig');
-      sources.set(source.id,source);
+      const previous=sources.get(source.id);
+      const {revision,...record}=source;
+      sources.set(source.id,record);
+      if(source.kind==='directory'){
+        const existingRevision=previous?.kind===source.kind&&previous.path===source.path?revisions.get(source.id):null;
+        revisions.set(source.id,existingRevision??randomUUID());
+      }else revisions.delete(source.id);
     }
-    for(const id of remove)sources.delete(id);
+    const removedIds=remove.filter(id=>sources.delete(id));
+    for(const id of removedIds)revisions.delete(id);
+    const removedRevisions=removedIds.length?collectProjectSourceRevisions(await readNotesFile(root),removedIds):[];
+    const previousRevisions=Array.isArray(meta.removedNoteSourceRevisions)?meta.removedNoteSourceRevisions:[];
     const variants={...meta.variants};
     for(const [id,variant] of Object.entries(variants)){
       const next={...variant};
@@ -302,12 +527,15 @@ async function updateTemplateSources(root,version,{upsert=[],remove=[],legacy,le
       if(next.templateSourceIds&&remove.length)next.templateSourceIds=next.templateSourceIds.filter(sourceId=>!remove.includes(sourceId));
       variants[id]=next;
     }
-    return {templateSources:[...sources.values()],variants,...(legacy?{legacyDirectoryMigrated:true}:{})};
+    return {templateSources:[...sources.values()],templateDirectoryRevisions:Object.fromEntries(revisions),variants,
+      ...(removedRevisions.length?{removedNoteSourceRevisions:[...new Map([...previousRevisions,...removedRevisions]
+        .map(ref=>[JSON.stringify([ref?.sourceId,ref?.sourceRevision]),ref])).values()]}:{}),
+      ...(legacy?{legacyDirectoryMigrated:true}:{})};
   });
   return readResourceTabConfig(root,version);
 }
-async function template(root,jar){const keys=await at(t('project.step.indexTemplate'),jar,async()=>{
-  const archive=await archiveSource(jar);
+async function template(root,jar,reader){const keys=await at(t('project.step.indexTemplate'),jar,async()=>{
+  const archive=reader??await archiveSource(jar);
   check(archive?.keys.length,'resource.error.templateEmpty');
   return archive.keys.filter(key=>/^assets\/[^/]+\/textures\/.+\.png$/.test(key)).sort();
 });await configure(root,{template:keys});}
@@ -327,12 +555,15 @@ async function templateIndex(root,version,source,mode='missing',mixed=false){
   }).map(entry=>entry.directory));
   const have=new Set();
   for(const key of input.keys){
-    if(templateKey(key)){have.add(key);continue;}
+    if(templateKey(key)||bedrockResourceKey(key)){have.add(key);continue;}
     const slash=key.indexOf('/');
     if(slash>=0&&overlays.has(key.slice(0,slash)))have.add(key.slice(slash+1));
   }
   const keys=source?.keys??(mixed?[]:state(meta).template??[]);
-  const result={keys:[...new Set(Array.isArray(keys)?keys:[])].filter(key=>templateKey(key)&&(mode==='full'||!have.has(key))).sort(),available:!!source};
+  const result={keys:[...new Set(Array.isArray(keys)?keys:[])].filter(key=>
+    (templateKey(key)||(source?.locate?.(key)?.ref?.edition==='bedrock'&&bedrockResourceKey(key)))&&
+    (mode==='full'||!have.has(key))).sort(),available:!!source};
+  if(source?.sourceRevision)result.sourceRevisions=Object.fromEntries(result.keys.map(key=>[key,source.sourceRevision(key)]));
   return mixed?{...result,sourceIds:Object.fromEntries(result.keys.map(key=>[key,source.sourceIds[key]]))}:result;
 }
 async function importSourceState(root,version,targetKey,{resolveOverlay=false}={}){
@@ -458,6 +689,7 @@ async function directoryLayer(base,overlays){
 }
 async function directoryScope(root,version){
   const meta=await metadata(root);check(meta.version===version,'project.contextChanged');check(meta.schema===2,'project.error.legacyMigrationRequired');
+  requireJava(meta);
   const config=state(meta),excluded=new Set(config.exclude??[]),base=await activeBase(root,meta);
   const pack=await effectivePackMetadata(await resources(root,meta,true));
   const overlays=overlayEntries(pack).map(entry=>entry?.directory).filter(overlayDirectory);
@@ -753,13 +985,76 @@ function directoryNewFile(key,input={}){
   check(textExtension.test(key),'resource.error.type');
   return Buffer.alloc(0);
 }
-async function exportZip(root,destination){const pack=path.join(root,'pack');return at(t('project.exportAction'),destination,async()=>{const parent=await fs.realpath(path.dirname(destination));const rel=path.relative(await fs.realpath(root),parent);check(rel.startsWith('..'+path.sep)||rel==='..'||path.isAbsolute(rel),'project.error.outsideExport');const keys=(await walk(pack)).filter(key=>!privateTextureKey(key));const meta=JSON.parse(await fs.readFile(await regular(pack,'pack.mcmeta'),'utf8'));check(meta.pack,'project.error.invalidPackMeta');const zip=new Zip();for(const key of keys){zip.addFile(key,await fs.readFile(await regular(pack,key)));}const data=await zip.toBufferPromise();const temp=path.join(parent,randomUUID()+'.tmp');await fs.writeFile(temp,data,{flag:'wx'});try{await fs.rename(temp,destination);}finally{await fs.rm(temp,{force:true});}return destination;});}
-async function publish(root,destination){const meta=await metadata(root);if(meta.schema!==2)return exportZip(root,destination);const output=await folder(root,await resolveDir(root,'output'));const parent=await fs.realpath(path.dirname(destination));const rel=path.relative(await fs.realpath(root),parent);check(parent===await fs.realpath(output)||rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel),'project.error.outputOnly');const input=await resources(root,meta);check(JSON.parse(await input.read('pack.mcmeta')).pack,'project.error.invalidPackMeta');const zip=new Zip();for(const key of input.keys)zip.addFile(key,await input.read(key));const temp=path.join(parent,randomUUID()+'.tmp');try{await fs.writeFile(temp,await zip.toBufferPromise(),{flag:'wx'});await fs.rename(temp,destination);}finally{await fs.rm(temp,{force:true});}await log(root,meta.version,t('project.log.export'),destination);return destination;}
+async function exportZip(root,destination){const pack=path.join(root,'pack');return at(t('project.exportAction'),destination,async()=>{const parent=await fs.realpath(path.dirname(destination));const rel=path.relative(await fs.realpath(root),parent);check(rel.startsWith('..'+path.sep)||rel==='..'||path.isAbsolute(rel),'project.error.outsideExport');const keys=await exportableKeys(pack,await walk(pack));const meta=JSON.parse(await fs.readFile(await regular(pack,'pack.mcmeta'),'utf8'));check(meta.pack,'project.error.invalidPackMeta');const zip=new Zip();for(const key of keys){zip.addFile(key,await fs.readFile(await regular(pack,key)));}const data=await zip.toBufferPromise();const temp=path.join(parent,randomUUID()+'.tmp');await fs.writeFile(temp,data,{flag:'wx'});try{await fs.rename(temp,destination);}finally{await fs.rm(temp,{force:true});}return destination;});}
+async function publish(root,destination,version){
+  const stored=await metadata(root);
+  if(stored.schema!==2)return exportZip(root,destination);
+  const meta=version===undefined?stored:{...stored,version};
+  const ref=variant(meta);
+  const output=await folder(root,await resolveDir(root,'output')),parent=await fs.realpath(path.dirname(destination));
+  const rel=path.relative(await fs.realpath(root),parent);
+  check(parent===await fs.realpath(output)||rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel),'project.error.outputOnly');
+  const input=await resources(root,meta,false,true);
+  const pack=JSON.parse(await input.read(ref.edition==='bedrock'?'manifest.json':'pack.mcmeta'));
+  check(ref.edition==='bedrock'?pack.header&&Array.isArray(pack.modules):pack.pack,'project.error.invalidPackMeta');
+  const zip=new Zip();
+  for(const key of input.keys)zip.addFile(key,await input.read(key));
+  const temp=path.join(parent,randomUUID()+'.tmp');
+  try{await fs.writeFile(temp,await zip.toBufferPromise(),{flag:'wx'});await fs.rename(temp,destination);}
+  finally{await fs.rm(temp,{force:true});}
+  await log(root,meta.version,t('project.log.export'),destination);
+  return destination;
+}
 async function migrate(root){const meta=await metadata(root);check(meta.schema===undefined,'project.error.notLegacy');const version=segment(meta.version),old=await folder(root,'pack');await walk(old);const names=(await fs.readdir(root)).map(name=>name.toLowerCase());for(const name of ['logs','resources','versions','output'])check(!names.includes(name),'project.error.migrationFolderExists',{name:name});const created=[];try{for(const name of ['logs','resources','versions','output']){const dir=path.join(root,name);await fs.mkdir(dir);created.push(dir);}await fs.cp(old,path.join(root,'versions',version),{recursive:true});await fs.copyFile(path.join(root,manifest),path.join(root,'logs','pre-migration-project.json'));await log(root,version,t('project.log.migrate'),t('project.log.migrateDetail'));await update(root,{schema:2,variants:{[version]:{scope:meta.scope||'',template:meta.template}}});}catch(error){for(const dir of created.reverse())await fs.rm(dir,{recursive:true,force:true});throw error;}}
 async function switchVersion(root,id){await update(root,meta=>{check(meta.schema===2&&Object.hasOwn(meta.variants,id),'project.error.unownedVersion');return {version:id};});}
-async function addVersion(root,id,format,converted){const meta=await metadata(root);check(meta.schema===2&&!Object.hasOwn(meta.variants,id),'project.error.versionUnavailable');const dir=path.join(await folder(root,await resolveDir(root,'versions')),segment(id)),exclude=[];await fs.mkdir(dir);try{if(converted){const common=await folder(root,await resolveDir(root,'resources'));const shared=new Set((await walk(common)).filter(isPackKey));const result=new Set();for(const entry of converted.zip.getEntries()){if(entry.isDirectory)continue;const key=clean(entry.entryName);if(!isPackKey(key))continue;result.add(key);const data=entry.getData();if(shared.has(key)&&(await fs.readFile(await regular(common,key))).equals(data))continue;const file=path.join(dir,key);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,data,{flag:'wx'});}for(const key of shared)if(!result.has(key))exclude.push(key);await log(root,id,t('project.basicConversion'),converted.report);}else{await fs.writeFile(path.join(dir,'pack.mcmeta'),JSON.stringify({pack:{...packFields(format),description:meta.name}},null,2));await log(root,id,t('addVersion'));}await update(root,current=>({version:id,variants:{...current.variants,[id]:{exclude}}}));}catch(error){await fs.rm(dir,{recursive:true,force:true});throw error;}}
-async function readTexture(root,key){const meta=await metadata(root),config=state(meta);if(meta.schema!==2)return fs.readFile(await regular(await folder(root,'pack'),key));try{return await fs.readFile(await regular(await folder(root,await resolveDir(root,'versions')+'/'+segment(meta.version)),key));}catch(error){if(error.code!=='ENOENT')throw error;}check(!(config.exclude||[]).includes(key),'project.error.excludedResource');return fs.readFile(await regular(await folder(root,await resolveDir(root,'resources')),key));}
-async function locateTexture(root,key){const meta=await metadata(root),config=state(meta);if(meta.schema!==2)return regular(await folder(root,'pack'),key);try{return await regular(await folder(root,await resolveDir(root,'versions')+'/'+segment(meta.version)),key);}catch(error){if(error.code!=='ENOENT')throw error;}check(!(config.exclude||[]).includes(key),'project.error.excludedResource');return regular(await folder(root,await resolveDir(root,'resources')),key);}
+async function addSourceVariant(root,input,reader){
+  const ref=variantRef(input),id=segment(ref.variantId);
+  ref.sources=ref.sources.map((source,index)=>{
+    const selectedRoot=input.sources[index].selectedRoot;
+    return typeof selectedRoot==='string'?{...source,selectedRoot}:source;
+  });
+  if(ref.edition==='java')throw new Error('Use the Java project version operation');
+  if(ref.sources.some(source=>!source.digest))throw new Error('Variant sources must be locked');
+  return withManifestWrite(root,async()=>{
+    const meta=await metadata(root);
+    check(meta.schema===2&&!Object.hasOwn(meta.variants,id),'project.error.versionUnavailable');
+    const versionsDir=await folder(root,await resolveDir(root,'versions'));
+    const relative=variantDirectory(ref.edition,id),parent=path.posix.dirname(relative);
+    await fs.mkdir(path.join(versionsDir,parent),{recursive:true});
+    await folder(root,(await resolveDir(root,'versions'))+'/'+parent);
+    const dir=path.join(versionsDir,relative);
+    await fs.mkdir(dir);
+    try{
+      for(const key of reader?.keys??[]){
+        if(!bedrockResourceKey(key)||privateTextureKey(key))continue;
+        const target=path.join(dir,clean(key));
+        await fs.mkdir(path.dirname(target),{recursive:true});
+        await fs.writeFile(target,await reader.read(key,importLimit),{flag:'wx'});
+      }
+      await updateManifest(root,current=>({version:id,variants:{...current.variants,[id]:{ref}}}));
+      return ref;
+    }catch(error){await fs.rm(dir,{recursive:true,force:true});throw error;}
+  });
+}
+async function addVersion(root,id,format,converted,{targetGameVersion=id,source}={}){
+  const ref=id!==targetGameVersion||source?variantRef({variantId:id,targetGameVersion,sources:source?[source]:[]}):undefined;
+  const meta=await metadata(root);check(meta.schema===2&&!Object.hasOwn(meta.variants,id),'project.error.versionUnavailable');const dir=path.join(await folder(root,await resolveDir(root,'versions')),segment(id)),exclude=[];await fs.mkdir(dir);try{if(converted){const common=await folder(root,await resolveDir(root,'resources'));const shared=new Set((await walk(common)).filter(isPackKey));const result=new Set();for(const entry of converted.zip.getEntries()){if(entry.isDirectory)continue;const key=clean(entry.entryName);if(!isPackKey(key))continue;result.add(key);const data=entry.getData();if(shared.has(key)&&(await fs.readFile(await regular(common,key)).equals(data)))continue;const file=path.join(dir,key);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,data,{flag:'wx'});}for(const key of shared)if(!result.has(key))exclude.push(key);await log(root,id,t('project.basicConversion'),converted.report);}else{await fs.writeFile(path.join(dir,'pack.mcmeta'),JSON.stringify({pack:{...packFields(format),description:meta.name}},null,2));await log(root,id,t('addVersion'));}await update(root,current=>{
+  check(current.schema===2&&!Object.hasOwn(current.variants,id),'project.error.versionUnavailable');
+  return {version:id,variants:{...current.variants,[id]:{exclude,...(ref&&{ref})}}};
+});}catch(error){await fs.rm(dir,{recursive:true,force:true});throw error;}}
+async function readTexture(root,key){return fs.readFile(await locateTexture(root,key));}
+async function locateTexture(root,key,javaOnly=false){
+  const meta=await metadata(root);
+  if(javaOnly)requireJava(meta);
+  const {file}=await resourceContext(root,meta.version,key,meta);
+  if(!file){
+    check(!state(meta).exclude?.includes(key),'project.error.excludedResource');
+    const error=localizedError('project.error.missingResource',{path:key});
+    error.code='ENOENT';
+    throw error;
+  }
+  return file;
+}
 async function readOriginalTexture(root,version,key){
   check(editableResourcePng(key),'resource.error.type');
   const {file}=await resourceContext(root,version,key);
@@ -774,10 +1069,15 @@ async function saveTexture(root,key,buffer,version){
 }
 async function writePackTexture(root,version,key,bytes){
   check(key==='pack.png'||editableResourcePng(key),'project.error.invalidTexturePath');
-  const ctx=await resourceContext(root,version,key);
+  const meta=await metadata(root);requireJava(meta);
+  const ctx=await resourceContext(root,version,key,meta);
   if(key!=='pack.png'&&!textureProjectKey(key))check(ctx.file,'project.error.missingResource',{path:key});
   const target=await safeTarget(ctx.base,ctx.parts,true);
   await atomicTextureWrite(target,bytes);
+  if(key!=='pack.png'){
+    const marker=await safeTarget(await fs.realpath(root),['.rpm-projects','drawn',segment(version),...ctx.parts.slice(0,-1),ctx.parts.at(-1)+'.drawn'],true);
+    await atomicTextureWrite(marker,Buffer.alloc(0));
+  }
   if(ctx.config.exclude?.includes(key)){
     await update(root,meta=>variantChange(meta,version,config=>({exclude:config.exclude.filter(item=>item!==key)})));
   }
@@ -788,6 +1088,7 @@ const textureOps=new Set();
 async function textureProjectPath(root,version,key,create=false){
   const [,namespace,,...parts]=textureKey(key);
   const meta=await metadata(root);check(meta.schema===2&&Object.hasOwn(meta.variants,version),'project.error.invalidVersion');
+  if(create)check(variant(meta,version).edition==='java','project.error.invalidVersion');
   let directory=await fs.realpath(root);
   for(const part of ['.rpm-projects',segment(version),namespace,'textures',...parts.slice(0,-1)]){
     directory=path.join(directory,part);
@@ -806,6 +1107,15 @@ async function listTextureProjects(root,version){
   const meta=await metadata(root);if(meta.schema!==2)return [];check(Object.hasOwn(meta.variants,version),'project.error.invalidVersion');
   let directory;try{await folder(root,'.rpm-projects');directory=await folder(root,'.rpm-projects/'+segment(version));}catch(error){if(error.code==='ENOENT')return [];throw error;}
   return (await walk(directory,'',true)).filter(key=>key.endsWith('.rpmtex')).map(key=>'assets/'+key.replace(/\.rpmtex$/,'.png')).filter(key=>{try{textureKey(key);return true;}catch{return false;}}).sort();
+}
+async function listDrawnTextures(root,version){
+  const projects=await listTextureProjects(root,version);
+  let directory;
+  try{directory=await folder(root,`.rpm-projects/drawn/${segment(version)}`);}
+  catch(error){if(error.code==='ENOENT')return projects;throw error;}
+  const originals=(await walk(directory,'',true)).filter(key=>key.endsWith('.drawn'))
+    .map(key=>key.slice(0,-'.drawn'.length)).filter(editableResourcePng);
+  return [...new Set([...projects,...originals])].sort();
 }
 const digest=bytes=>bytes?require('node:crypto').createHash('sha256').update(bytes).digest('hex'):null;
 async function atomicTextureWrite(file,bytes){
@@ -837,6 +1147,7 @@ async function saveTextureProject(root,version,key,snapshot){return withTextureL
 });}
 async function exportTextureProject(root,version,key,{forceOverwrite=false,expectedFingerprint,revision}={}){return withTextureLock(root,async()=>{
   const meta=await metadata(root);check(meta.version===version,'project.error.exportCurrentOnly');
+  requireJava(meta);
   const state=await readTextureProject(root,version,key);check(state.snapshot,'project.error.textureProjectUnsaved');
   check(revision===undefined||revision===state.revision,'project.error.revisionChanged');
   const expected=state.lastExport??expectedFingerprint;
@@ -872,14 +1183,15 @@ async function safeTarget(base,parts,create=false,onCreate){
 }
 const textLimit=4*1024*1024,audioLimit=16*1024*1024;
 const revision=bytes=>createHash('sha256').update(bytes).digest('hex');
-function resourceParts(key){check(typeof key==='string'&&isPackKey(key),'project.error.invalidTexturePath');return clean(key).split('/');}
+function resourceParts(key,edition){check(resourceKey(key,edition),'project.error.invalidTexturePath');return clean(key).split('/');}
 async function resourceFile(base,parts){
   try{const file=await safeTarget(base,parts),stat=await fs.lstat(file);check(stat.isFile()&&!stat.isSymbolicLink(),'project.error.unsafeFile');return file;}catch(error){if(error.code==='ENOENT')return null;throw error;}
 }
 async function resourceContext(root,version,key,sourceMeta){
-  const parts=resourceParts(key),meta=sourceMeta??await metadata(root);check(meta.version===version,'project.contextChanged');
+  const meta=sourceMeta??await metadata(root);check(meta.version===version,'project.contextChanged');
+  const {edition}=variant(meta),parts=resourceParts(key,edition);
   const base=await activeBase(root,meta),config=state(meta),own=await resourceFile(base,parts);
-  const shared=meta.schema===2?await folder(root,await resolveDir(root,'resources')):null;
+  const shared=meta.schema===2&&edition==='java'?await folder(root,await resolveDir(root,'resources')):null;
   const common=shared?await resourceFile(shared,parts):null;
   return {parts,meta,base,shared,config,own,common,file:own||(config.exclude?.includes(key)?null:common)};
 }
@@ -956,13 +1268,14 @@ async function sidecarImage(root,version,key,template){
 const resourceRevision=(origin,stat)=>`${origin}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 async function readThumbnails(root,version,keys,resize,expected){
   const meta=await metadata(root);check(meta.version===version,'project.contextChanged');
+  const {edition}=variant(meta);
   const base=await activeBase(root,meta),excluded=new Set(state(meta).exclude);
-  const shared=meta.schema===2?await folder(root,await resolveDir(root,'resources')):null;
+  const shared=meta.schema===2&&edition==='java'?await folder(root,await resolveDir(root,'resources')):null;
   const result=Object.create(null);
   for(const key of new Set(keys)){
     result[key]=null;
-    if(typeof key!=='string'||!isPackKey(key)||!/\.png$/i.test(key))continue;
-    const parts=resourceParts(key);
+    if(!resourceKey(key,edition)||!/\.png$/i.test(key))continue;
+    const parts=resourceParts(key,edition);
     if(parts.some(part=>!part||/[\\:\0]|[. ]$/.test(part)))continue;
     try{
       const own=await resourceFile(base,parts);
@@ -1153,6 +1466,7 @@ async function readPackCover(root,version,expectedRevision){
   let entry='unknown',rev;
   try{
     const meta=await metadata(root);check(meta.version===version,'project.contextChanged');
+    requireJava(meta);
     const base=await activeBase(root,meta),shared=meta.schema===2&&!state(meta).exclude?.includes('pack.png')?await folder(root,await resolveDir(root,'resources')):null;
     for(const [directory,origin] of [[base,'version'],[shared,'shared']]){
       if(!directory)continue;
@@ -1201,6 +1515,7 @@ async function savePackCover(root,version,pngBytesOrDataUrl,resizeTo){
 async function deletePackCover(root,version){
   return withTextureLock(root,async()=>{
     const meta=await metadata(root);check(meta.version===version,'project.contextChanged');
+    requireJava(meta);
     const config=state(meta),parts=['pack.png'],own=await resourceFile(await activeBase(root,meta),parts);
     if(meta.schema===2&&!config.exclude?.includes('pack.png')&&await resourceFile(await folder(root,await resolveDir(root,'resources')),parts)){
       const exclude=[...(config.exclude??[]),'pack.png'];
@@ -1227,7 +1542,23 @@ const resourceTemplates={
 };
 async function createResourceTemplate(root,version,templateKind,targetKey){
   return withTextureLock(root,async()=>{
-    const ctx=await resourceContext(root,version,targetKey),offset=ctx.parts[1]==='assets'?1:0;
+    const ctx=await resourceContext(root,version,targetKey);
+    if(variant(ctx.meta).edition==='bedrock'){
+      const category=templateKind==='models_item'?'item':templateKind==='models_block'?'block':null;
+      check(category&&ctx.parts[0]==='models'&&ctx.parts[1]===category,'resource.error.type');
+      const stem=/^([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*)\.geo\.json$/.exec(ctx.parts.slice(2).join('/'));
+      check(stem,'resource.error.type');
+      check(!ctx.own,'resource.error.conflict');
+      const initial={format_version:'1.12.0','minecraft:geometry':[{
+        description:{identifier:`geometry.${category}.${stem[1].replaceAll('/','.')}`,texture_width:64,texture_height:32},
+        bones:[{name:'root',pivot:[0,0,0],cubes:[category==='block'
+          ?{origin:[-8,0,-8],size:[16,16,16],uv:[0,0]}
+          :{origin:[-8,0,0],size:[16,16,1],uv:[0,0]}]}]
+      }]};
+      await writeTextUnlocked(root,version,targetKey,JSON.stringify(initial,null,2)+'\n',undefined,{createIfMissing:true});
+      return {key:targetKey,view:await inspect(root)};
+    }
+    const offset=ctx.parts[1]==='assets'?1:0;
     const relative=ctx.parts.slice(offset+2).join('/');
     const features=versionFeatures(version);
     const template=Object.hasOwn(resourceTemplates,templateKind)?resourceTemplates[templateKind]:null;
@@ -1329,6 +1660,7 @@ async function operateTexture(root,key,operation,options={},companions=()=>[]){
   check(!textureOps.has(lock),'project.error.textureBusy');textureOps.add(lock);
   try{
     const meta=await metadata(root),config=state(meta);check(meta.schema===2,'project.error.legacyMigrationRequired');
+    requireJava(meta);
     if(options.version!==undefined)check(meta.version===options.version,'project.contextChanged');
     const base=await activeBase(root,meta),shared=await folder(root,await resolveDir(root,'resources'));
     const activeFile=await textureTarget(base,key).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
@@ -1572,6 +1904,7 @@ async function diagnose(root){
   return {checked:keys.length,issues};
 }
 module.exports={manifest,versions,OperationError,at,create,inspect,createNamespace,createTextureFolder,configure,template,exportZip:publish,sourceInfo,regular,segment,resources,migrate,addVersion,switchVersion,log,readTexture,locateTexture,saveTexture,operateTexture,hasTextureProject,listTextureProjects,readTextureProject,saveTextureProject,exportTextureProject,diagnose,resolveDir,isPackKey};
+Object.assign(module.exports,{listDrawnTextures,modelReferences});
 module.exports.createFromReference=createFromReference;
 module.exports.validateNamespace=validateNamespace;
 module.exports.sidecarImage=sidecarImage;
@@ -1580,5 +1913,9 @@ module.exports.readOverlayTextLayers=readOverlayTextLayers;
 Object.assign(module.exports,{readThumbnails,readOriginalTexture,readPackInfo,savePackInfo,readPackCover,savePackCover,deletePackCover,packInfoSourceVersions,previewPackInfoSource,previewExternalPackInfo,createResourceTemplate,validateResourceDraft,templateIndex,importSourceResource});
 Object.assign(module.exports,{operateResource,readText,writeText,readAudio,locateResource:async(root,version,key)=>{const {file}=await resourceContext(root,version,key);check(file,'project.error.missingResource',{path:key});return file;}});
 Object.assign(module.exports,{readResourceTabConfig,saveResourceTabs,updateTemplateSources});
+module.exports.readTemplateSourceRevision=readTemplateSourceRevision;
+Object.assign(module.exports,{readCreator,saveCreatorEntry,writeCreatorModelBatch});
 module.exports.importSourceState=importSourceState;
 Object.assign(module.exports,{planDirectory,applyDirectory,validateDirectoryImage,checkDirectoryImageSize,directoryImageLimit});
+Object.assign(module.exports,{addSourceVariant,projectVariants});
+Object.assign(module.exports,{readProjectNotes,saveProjectNotes});

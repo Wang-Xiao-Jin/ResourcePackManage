@@ -68,4 +68,11 @@ function compatiblePath(base,current,legacy,kind){
 }
 const registryPath=base=>compatiblePath(base,'projects.json','项目列表.json','file');
 const cachePath=base=>compatiblePath(base,'official-clients','官方客户端','directory');
-module.exports={profilePath,registryPath,cachePath,protectedName,skipCloseGuardAllowed};
+const bedrockResourceKey=key=>/^(?:manifest\.json|pack_icon\.png|sounds\.json|blocks\.json|biomes_client\.json|(?:textures|models|entity|animations|animation_controllers|render_controllers|materials|particles|sounds|texts|ui|fogs|font|attachables|items|blocks|lighting|color_grading|atmospherics|water|volumetric_fog)\/.+)$/.test(key);
+function sourceCachePath(base,distribution){
+  if(distribution==='java')return cachePath(base);
+  if(distribution==='bedrock'||distribution==='netease')return path.join(base,distribution);
+  throw new TypeError('Unknown source distribution');
+}
+const variantDirectory=(edition,id)=>edition==='java'?id:`bedrock/${id}`;
+module.exports={profilePath,registryPath,cachePath,protectedName,skipCloseGuardAllowed,bedrockResourceKey,sourceCachePath,variantDirectory};

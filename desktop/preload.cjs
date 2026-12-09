@@ -9,7 +9,10 @@ methods.push('keybindings:load','keybindings:save','keybindings:reset','keybindi
 methods.push('locale:catalog','locale:install','locale:remove','locale:set-source','locale:set-active');
 methods.push('renameTexture','moveTexture','duplicateTexture','deleteTexture');
 methods.push('project:texture-project-list','project:texture-project-read','project:texture-project-save','project:texture-project-export');
+methods.push('project:notes-read','project:notes-write','project:notes-locate');
+methods.push('creator:texture-template-pick','creator:texture-template-read','creator:notes-normalize','creator:texture-notes-change');
 methods.push('resource:operate','resource:readText','resource:validateText','resource:writeText','resource:readAudio','resource:locate','resource:preview','resource:original');
+methods.push('resource:graph-search','resource:graph-expand');
 methods.push('resource:templateIndex','resource:pickDirectory','resource:directory','resource:sourcePreview','resource:sourceThumbnails','resource:importSource');
 methods.push('resource:templateSettings','resource:saveTabs','resource:pickTemplateSource','resource:removeTemplateSource','resource:prepareOfficialTemplate');
 methods.push('resource:importStatus','resource:planDirectory','resource:applyDirectory');
@@ -18,7 +21,19 @@ methods.push('mcLang:status','mcLang:update','mcLang:readTemplate','mcLang:open'
 methods.push('resource:sidecarImage');
 methods.push('version:rules','resource:thumbnails','resource:createTemplate','pack:getInfo','pack:saveInfo','pack:getCover','pack:saveCover','pack:pickCover','pack:deleteCover');
 methods.push('pack:listInfoSources','pack:previewInfoSource','pack:pickInfoSource');
-contextBridge.exposeInMainWorld('studio',{...Object.fromEntries(methods.map(method=>[method,(...args)=>ipcRenderer.invoke('workbench',method,...args)])),filePath:(file)=>webUtils.getPathForFile(file),openDroppedTexture:(file)=>{
+methods.push('source:catalog','source:download','source:pickArchive','source:archive','source:neteaseVersions','source:neteaseDiff','source:saveNetease','source:addVariant','source:probe','previewCache:get','previewCache:put','previewCache:clear');
+methods.push('stage4:rules:list','stage4:rules:read','stage4:rules:reload','stage4:rules:enabled','stage4:rules:edit','stage4:rules:trial');
+methods.push('stage4:pack:pick','stage4:pack:baseline','stage4:pack:layer','stage4:pack:preview','stage4:pack:openDraft','stage4:pack:saveDraft','stage4:pack:export','stage4:pack:report','stage4:model:pick','stage4:model:preview','stage4:model:export');
+const modelActions=['listPresets','listEntityTemplateCatalog','listArchiveTemplates','listOverlayPresets','presetPreview','listModelProjects','open','previewPackModel','previewArchiveTemplate','bindTexture','save','saveAs','close','readModelNotes','changeModelNotes','previewModelConversion','exportModelConversion'];
+contextBridge.exposeInMainWorld('workbench',{
+  models:Object.fromEntries(modelActions.map(action=>[action,request=>ipcRenderer.invoke('workbench:models',action,request)])),
+});
+contextBridge.exposeInMainWorld('studio',{...Object.fromEntries(methods.map(method=>[method,(...args)=>ipcRenderer.invoke('workbench',method,...args)])),onRulePluginsChanged:(callback)=>{
+  ipcRenderer.on('stage4:rules:changed',(_event,result)=>callback(result));
+},onSourceCatalogChunk:(callback)=>{
+  ipcRenderer.removeAllListeners('source:catalog-chunk');
+  ipcRenderer.on('source:catalog-chunk',(_event,payload)=>callback(payload));
+},filePath:(file)=>webUtils.getPathForFile(file),openDroppedTexture:(file)=>{
   const filePath=webUtils.getPathForFile(file);
   return filePath?ipcRenderer.invoke('local-texture-drop',filePath):null;
 },onBeforeClose:(cb)=>{

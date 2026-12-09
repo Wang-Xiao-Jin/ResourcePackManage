@@ -1,5 +1,6 @@
 const {localizedError}=require('./locales.cjs');
 const {deflateSync,inflateSync}=require('node:zlib');
+const {normalizeResourceRef}=require('./project-notes.cjs');
 const magic=Buffer.from([82,80,77,84,69,88,0,1]);
 const limits={side:4096,frames:4096,header:4*1024*1024,bytes:128*1024*1024};
 const modes=['normal','multiply','screen','overlay','soft-light','darken','lighten','difference'];
@@ -42,14 +43,14 @@ function validate(doc){
   return size;
 }
 function encode(snapshot){
-  const {doc,palette=[],exportSettings=defaults}=snapshot;const size=validate(doc);
+  const {doc,palette=[],exportSettings=defaults,metadata:details}=snapshot;const size=validate(doc);
   const {width,height}=doc;
   const select=(items,keys)=>items.map(item=>Object.fromEntries(keys.filter(key=>Object.hasOwn(item,key)).map(key=>[key,item[key]])));
   const header={schemaVersion:1,width,height,
     layers:select(doc.layers,['id','name','kind','blend','opacity','visible','locked','parentId','collapsed']),frames:select(doc.frames,['id','durationMs']),
     cels:select(doc.cels,['layerId','frameId','bufferId','x','y','opacity']),tags:select(doc.tags,['id','name','direction','fromFrameIndex','toFrameIndex','color']),
-    buffers:select(doc.buffers,['id','width','height']),palette,exportSettings};
-  validateOptions(header);checkPortable(header);
+    buffers:select(doc.buffers,['id','width','height']),palette,exportSettings,metadata:details};
+  validateOptions(header);validateMetadata(details);checkPortable({...header,metadata:details?.template});
   const metadata=Buffer.from(JSON.stringify(header));check(metadata.length<=limits.header,'textureProject.error.headerLimit');
   const pixels=Buffer.allocUnsafe(size);let offset=0;
   for(const buffer of doc.buffers){const length=buffer.width*buffer.height*4;check(ArrayBuffer.isView(buffer.rgba)&&buffer.rgba.BYTES_PER_ELEMENT===1&&buffer.rgba.byteLength===length,'textureProject.error.rgbaLength');pixels.set(buffer.rgba,offset);offset+=length;}
@@ -59,22 +60,49 @@ function encode(snapshot){
 function validateOptions({palette,exportSettings}){
   check(Array.isArray(palette)&&exportSettings?.version===1&&id(exportSettings.handler)&&exportSettings.options&&typeof exportSettings.options==='object'&&!Array.isArray(exportSettings.options),'textureProject.error.exportSettings');
 }
+function validateMetadata(metadata){
+  if(metadata===undefined)return;
+  check(metadata&&Array.isArray(metadata.notes)&&Array.isArray(metadata.markers),'textureProject.error.invalidList');
+  mapIds(metadata.notes);mapIds(metadata.markers);
+  const checkRef=ref=>{
+    const normalized=normalizeResourceRef(ref);
+    check(normalized,'projectNotes.invalidTarget');
+    checkPortable(ref);
+    checkPortable(normalized);
+    for(const value of Object.values(ref)){
+      if(typeof value==='string')check(!/^file:/i.test(value.trim())&&!value.split(/[\\/]/).includes('..'),'textureProject.error.absolutePath');
+    }
+  };
+  for(const note of metadata.notes){
+    check(typeof note.body==='string'&&Array.isArray(note.targets),'projectNotes.invalidTarget');
+    note.targets.forEach(checkRef);
+  }
+  for(const marker of metadata.markers){
+    checkRef(marker.sourceRef);checkRef(marker.targetRef);
+    for(const key of ['originalSourceRef','originalTargetRef'])if(Object.hasOwn(marker,key))checkRef(marker[key]);
+  }
+  const template=metadata.template;
+  if(template!==undefined)check(template&&typeof template.sourceKey==='string'&&template.sourceKey.length>0
+    &&Number.isFinite(template.scale)&&template.scale>0&&['nearest','bilinear'].includes(template.sampling),'textureProject.error.exportSettings');
+}
 function decode(bytes){
-  bytes=Buffer.from(bytes);check(bytes.length<=limits.bytes&&bytes.length>=12,'textureProject.error.fileTruncated');check(bytes.subarray(0,8).equals(magic),'textureProject.error.magic');
+  if(!Buffer.isBuffer(bytes))bytes=Buffer.from(bytes);check(bytes.length<=limits.bytes&&bytes.length>=12,'textureProject.error.fileTruncated');check(bytes.subarray(0,8).equals(magic),'textureProject.error.magic');
   const length=bytes.readUInt32LE(8);check(length>0&&length<=limits.header&&12+length<bytes.length,'textureProject.error.headerTruncated');
-  const {schemaVersion,palette,exportSettings,...doc}=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(12,12+length)));
-  check(schemaVersion===1,'textureProject.error.unknownVersion');validateOptions({palette,exportSettings});checkPortable({doc,palette,exportSettings});const size=validate(doc);
+  const {schemaVersion,palette,exportSettings,metadata,...doc}=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(12,12+length)));
+  check(schemaVersion===1,'textureProject.error.unknownVersion');validateOptions({palette,exportSettings});validateMetadata(metadata);checkPortable({doc,palette,exportSettings,template:metadata?.template});const size=validate(doc);
   const compressed=bytes.subarray(12+length),result=inflateSync(compressed,{maxOutputLength:Math.max(1,size),info:true});
   check(result.buffer.length===size&&result.engine.bytesWritten===compressed.length,'textureProject.error.compressedLength');
   let offset=0;for(const buffer of doc.buffers){const length=buffer.width*buffer.height*4;buffer.rgba=new Uint8ClampedArray(result.buffer.subarray(offset,offset+length));offset+=length;}
-  return {doc,palette,exportSettings};
+  return metadata===undefined?{doc,palette,exportSettings}:{doc,palette,exportSettings,metadata};
 }
 const exporters=new Map();
 function registerExporter(key,handler){check(/^[a-z][a-z0-9-]*$/.test(key)&&typeof handler==='function'&&!exporters.has(key),'textureProject.error.exporterDuplicate');exporters.set(key,handler);}
 const getExporter=key=>exporters.get(key),listExporters=()=>[...exporters.keys()];
 function runExportPipeline(snapshot,settings=snapshot.exportSettings??defaults){validateOptions({palette:snapshot.palette??[],exportSettings:settings});const handler=getExporter(settings.handler);check(handler,'textureProject.error.unknownExporter');return handler(snapshot,settings.options);}
-registerExporter('flatten',({doc})=>{
-  const {width,height,frames}=doc;check(width*height*frames.length*4<=limits.bytes,'textureProject.error.exportPixelLimit');
+registerExporter('flatten',({doc},{frameId}={})=>{
+  const {width,height}=doc,frames=frameId===undefined?doc.frames:doc.frames.filter(frame=>frame.id===frameId);
+  check(frames.length>0,'textureProject.error.invalidCel');
+  check(width*height*frames.length*4<=limits.bytes,'textureProject.error.exportPixelLimit');
   const core={};require('node:vm').runInNewContext(require('node:fs').readFileSync(require('node:path').join(__dirname,'ui/build/editor/blend.js'),'utf8'),core);
   const pixels=new Uint8Array(width*height*frames.length*4);
   frames.forEach((frame,index)=>pixels.set(core.EditorCore.composeFrame(doc,frame.id,'export'),index*width*height*4));

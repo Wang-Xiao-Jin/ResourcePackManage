@@ -13,7 +13,7 @@ let _tools,_conversion;
 const getTools=()=>_tools||(_tools=require('./tools/index.cjs'));
 const getConversion=()=>_conversion||(_conversion=require('./conversion.cjs'));
 const silentTest=process.argv.includes('--silent-test')||process.env.WORKBENCH_SILENT_TEST==='1';
-const {profilePath,registryPath,cachePath,skipCloseGuardAllowed}=require('./paths.cjs');
+const {profilePath,registryPath,cachePath,sourceCachePath,skipCloseGuardAllowed,bedrockResourceKey}=require('./paths.cjs');
 const explicitProfile=app.commandLine.getSwitchValue('user-data-dir');
 const skipCloseGuard=skipCloseGuardAllowed(process.argv.slice(1),explicitProfile,[app.getPath('userData'),app.getPath('appData')]);
 if(app.isPackaged||explicitProfile){
@@ -35,6 +35,13 @@ let _core;
 const core=new Proxy({},{get:(_,prop)=>(_core||(_core=require('./project.cjs')))[prop]});
 const {catalog,convertible,readClient,resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease}=require('./official.cjs');
 const official=catalog(cachePath(app.getPath('userData')),(...args)=>require('electron').net.fetch(...args));
+const {bedrockCatalog,neteaseDiff,effectiveNetease}=require('./bedrock-sources.cjs');
+const {sameSource,atomicWrite}=require('./source-catalog.cjs');
+const bedrock=bedrockCatalog(sourceCachePath(app.getPath('userData'),'bedrock'),(...args)=>require('electron').net.fetch(...args));
+void official.status().then(({settings})=>bedrock.setSource({source:settings.bedrockSource,custom:settings.bedrockCustom})).catch(()=>{});
+const sourceFiles=new Set();
+const sourceSummary=({ref,path,reason,root,roots,keys,coverage,locate})=>({ref,path,reason,root,roots,keys,coverage,
+  origins:locate?Object.fromEntries(keys.map(key=>[key,locate(key)])):undefined});
 const {archiveSource,directorySource,readDirectoryTemplate,resolveTemplateReaders,mixTemplateSources,externalSources,assertExternalDirectory,resourceKind,previewBytes,templateKey,textLimit,mediaLimit,importLimit}=require('./resource-sources.cjs');
 const resourceDirectories=externalSources(path.join(app.getPath('userData'),'external-resource-directories.json'));
 let mcLang;
@@ -174,6 +181,40 @@ const initial=process.argv.slice(app.isPackaged?1:2).find(value=>!value.startsWi
 async function choose(title,folder,filters=[]){const choice=await dialog.showOpenDialog(window,{title,properties:[folder?'openDirectory':'openFile'],filters});return choice.canceled?null:choice.filePaths[0];}
 const registry=registryPath(app.getPath('userData'));
 async function projects(){try{return JSON.parse(await fs.readFile(registry,'utf8'));}catch(error){if(error.code==='ENOENT')return [];throw error;}}
+const neteaseIndex=path.join(app.getPath('userData'),'netease-sources.json');
+let neteaseWrites=Promise.resolve();
+async function neteaseSources(){
+  try{return JSON.parse(await fs.readFile(neteaseIndex,'utf8'));}
+  catch(error){if(error.code==='ENOENT')return [];throw error;}
+}
+function neteaseRef(record){
+  const digest=record.baseBedrock?.digest?require('node:crypto').createHash('sha256').update(JSON.stringify(record)).digest('hex'):null;
+  return {sourceId:'netease-configured',edition:'bedrock',distribution:'netease',gameVersion:record.neteaseVersion,
+    channel:'release',revision:digest??record.neteaseVersion,digest};
+}
+async function configuredNetease(ref){
+  if(ref?.sourceId!=='netease-configured'||ref.distribution!=='netease'||!ref.digest)return null;
+  return (await neteaseSources()).find(item=>sameSource(ref,neteaseRef(item)))??null;
+}
+async function readNeteaseLayers(record){
+  return Promise.all(record.deltaLayers.map(async layer=>{
+    const reader=await archiveSource(layer.ref.sourceId,{edition:'bedrock',gameVersion:record.neteaseVersion,root:layer.root});
+    if(!reader||reader.reason||!sameSource(reader.ref,layer.ref))throw localizedError('stage4.invalidBaseline');
+    return {...layer,reader};
+  }));
+}
+async function neteaseReader(ref){
+  const record=await configuredNetease(ref);
+  if(!record)return null;
+  const [base,layers]=await Promise.all([bedrock.cached(record.baseBedrock,record.baseRoot),readNeteaseLayers(record)]);
+  return {...effectiveNetease({...record,deltaLayers:layers},base),ref,name:ref.gameVersion};
+}
+async function cachedOfficialArchive(ref,root){
+  if(ref?.sourceId==='netease-configured')return neteaseReader(ref);
+  if(ref?.sourceId==='Mojang/bedrock-samples')return bedrock.cached(ref,root);
+  if(ref?.sourceId==='mojang-java')return official.cachedArchive(ref);
+  return null;
+}
 async function saveProjects(updated){const temp=registry+'.'+require('node:crypto').randomUUID();await fs.writeFile(temp,JSON.stringify(updated),'utf8');try{await fs.rename(temp,registry);}finally{await fs.rm(temp,{force:true});}}
 async function enter(root){const view=await core.inspect(root);const entries=await projects();const key=path.resolve(root).toLowerCase();const updated=[{root,name:view.name,version:view.version,versionCount:view.versionIds.length,time:Date.now()},...entries.filter(item=>path.resolve(item.root).toLowerCase()!==key)];await saveProjects(updated);project=root;projectVersion=view.version;return view;}
 async function openDirectory(root){
@@ -198,13 +239,19 @@ async function readImportFile(filePath,maxBytes){
   }finally{await handle.close();}
 }
 const localTextures=require('./local-textures.cjs').localTextureAccess(()=>localizedError('main.error.authorizeSave'));
-const localTextureFilters=[{name:'PNG',extensions:['png']},{name:'Aseprite',extensions:['aseprite','ase']}];
+const {localTextureExtensions}=require('./local-textures.cjs');
+const localTextureFilters=[
+  {name:'PNG',extensions:localTextureExtensions.filter(extension=>extension==='png')},
+  {name:'Aseprite',extensions:localTextureExtensions.filter(extension=>extension.startsWith('ase')).reverse()},
+  {name:'RPM Texture Project',extensions:localTextureExtensions.filter(extension=>extension==='rpmtex')},
+];
 async function readLocalTexture(file){
   const filePath=await localTextures.requirePath(file);
   const stat=await fs.stat(filePath);
   if(stat.size>128*1024*1024)throw localizedError('main.error.asepritePath');
   const bytes=await fs.readFile(filePath);
   const identity=localTextures.key(filePath);
+  if(/\.rpmtex$/i.test(filePath))return {filePath,identity,snapshot:require('./texture-project.cjs').decode(bytes)};
   if(/\.png$/i.test(filePath)){
     require('./tools/codec.cjs').decodePng(bytes,{maxPixels:4096*4096,maxWidth:4096,maxHeight:4096});
     return {filePath,identity,srcUrl:`data:image/png;base64,${bytes.toString('base64')}`};
@@ -232,7 +279,11 @@ async function storeTemplate(root,version,file){
 async function localTemplateArchive(root,version){
   try{
     const local=JSON.parse(await fs.readFile(templateLocation(root,version),'utf8'));
-    if(typeof local==='string'&&path.isAbsolute(local))return await archiveSource(local);
+    const file=typeof local==='string'?local:local?.path;
+    if(typeof file==='string'&&path.isAbsolute(file)){
+      const source=await archiveSource(file,{root:local?.selectedRoot});
+      return {...source,sourceRevision:()=>JSON.stringify([source.ref.revision,source.root])};
+    }
   }catch(error){if(error.code!=='ENOENT')throw error;}
   return null;
 }
@@ -241,34 +292,68 @@ async function resourceTabSettings(root,version){
   if(settings.migrated)return settings;
   const imported=[],legacy=[],legacyDirectories=settings.legacyDirectoryMigrated?[]:await resourceDirectories.entries(root);
   try{
-    const file=JSON.parse(await fs.readFile(templateLocation(root,version),'utf8'));
+    const saved=JSON.parse(await fs.readFile(templateLocation(root,version),'utf8'));
+    const file=typeof saved==='string'?saved:saved?.path;
     if(typeof file==='string'&&path.isAbsolute(file)){
       const kind=path.extname(file).toLowerCase()==='.jar'?'jar':'zip';
       const grant=await resourceDirectories.grant(root,file,kind,true);
-      const archive=await archiveSource(file).catch(()=>null);
-      imported.unshift({id:grant.id,kind,name:archive?.name??grant.name,path:grant.path});
+      const archive=await archiveSource(file,{root:saved?.selectedRoot}).catch(()=>null);
+      imported.unshift({id:grant.id,kind,name:archive?.name??grant.name,path:grant.path,
+        ...(archive&&!archive.reason?{selectedRoot:archive.root}:{})});
       legacy.push(grant.id);
     }
   }catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
   const sources=imported.filter(source=>!settings.sources.some(item=>item.id===source.id));
   return core.updateTemplateSources(root,version,{upsert:sources,legacy,legacyDirectories});
 }
-async function readTemplateSources(root,version,ids,settings){
+const templateTabSourceId=tab=>`official@${tab.id}`;
+async function templateGameVersion(root,version){
+  if(!version.startsWith('java-'))return version;
+  return (await core.projectVariants(root)).find(item=>item.variantId===version)?.targetGameVersion??version;
+}
+async function readTemplateSources(root,version,ids,settings,tab){
   settings??=await resourceTabSettings(root,version);
-  const valid=Array.isArray(ids)&&ids.length<=settings.sources.length+1&&ids.every(id=>id==='official'||settings.sources.some(source=>source.id===id));
+  const configured=settings.tabs??settings.defaults??[];
+  const selectedTab=id=>configured.find(item=>item.kind==='template'&&item.officialRef&&item.sourceIds.includes('official')&&templateTabSourceId(item)===id);
+  const valid=Array.isArray(ids)&&ids.length<=settings.sources.length+1&&ids.every(id=>id==='official'||selectedTab(id)||settings.sources.some(source=>source.id===id));
   if(!valid)throw localizedError('resource.templateInvalidConfig');
-  return resolveTemplateReaders(ids,async id=>{
-    if(id==='official')return official.templateAssets(version);
+  const explicitId=tab?.officialRef&&templateTabSourceId(tab);
+  const result=await resolveTemplateReaders(ids,async id=>{
+    const ref=(id==='official'?tab:selectedTab(id))?.officialRef;
+    if(ref){
+      const source=await cachedOfficialArchive(ref);
+      return source&&!source.reason?{...source,notesRevision:JSON.stringify([source.ref,source.root])}:null;
+    }
+    if(id==='official'){
+      const gameVersion=await templateGameVersion(root,version);
+      const source=await official.templateAssets(gameVersion);
+      return source&&{...source,notesRevision:`official:${gameVersion}`};
+    }
     const description=settings.sources.find(item=>item.id===id);
     if(!await resourceDirectories.permits(root,description))throw localizedError('resource.error.sourceGrant');
-    return description.kind==='directory'?directorySource(await assertExternalDirectory(root,description.path)):archiveSource(description.path);
+    if(description.kind==='directory'){
+      const directory=await assertExternalDirectory(root,description.path);
+      const source=await directorySource(directory);
+      return {...source,notesRevision:await core.readTemplateSourceRevision(root,id)??`directory:${id}`};
+    }
+    const source=await archiveSource(description.path,{root:description.selectedRoot});
+    return {...source,notesRevision:JSON.stringify([source.ref.revision,source.root])};
   },id=>settings.sources.find(item=>item.id===id)?.name??t('resource.templateOfficial'));
+  return {...result,get source(){
+    const ready=result.ready.map(item=>explicitId&&item.id==='official'?{...item,id:explicitId}:item);
+    const source=mixTemplateSources(ready);
+    const revisions=new Map(ready.map(item=>[item.id,item.source.notesRevision]));
+    return {...source,sourceRevision:key=>revisions.get(source.sourceIds[key])};
+  }};
+}
+function missingTemplateTab(config){
+  return config.tabs?.find(tab=>tab.kind==='template'&&tab.mode==='missing')??config.defaults[1];
 }
 async function templateSource(root,version){
   const config=await resourceTabSettings(root,version);
-  const ids=config.tabs?.find(tab=>tab.kind==='template'&&tab.mode==='missing')?.sourceIds??config.defaults[1].sourceIds;
-  const {ready}=await readTemplateSources(root,version,ids,config);
-  if(ready.length)return mixTemplateSources(ready);
+  const tab=missingTemplateTab(config);
+  const templates=await readTemplateSources(root,version,tab.sourceIds,config,tab);
+  if(templates.ready.length)return templates.source;
   return config.migrated?null:localTemplateArchive(root,version);
 }
 async function templateImage(root,version,key){
@@ -276,7 +361,37 @@ async function templateImage(root,version,key){
   const bytes=await source?.read(key,mediaLimit);
   return bytes?{bytes,kind:source.sourceIds?.[key]==='official'?'template':'localTemplate'}:null;
 }
+async function readBedrockVariantSource(ref){
+  const reader=ref.sourceId==='netease-configured'?await neteaseReader(ref):
+    ref.distribution==='local'?await archiveSource(ref.sourceId,{edition:ref.edition,gameVersion:ref.gameVersion,root:ref.selectedRoot}):
+      await bedrock.cached(ref,ref.selectedRoot);
+  return reader&&!reader.reason&&sameSource(ref,reader.ref)?{...reader,root:reader.root??''}:null;
+}
+function modelResourceSource(source){
+  if(source.startsWith('bedrock:'))return {kind:'bedrock',id:source};
+  return {kind:'template',...(source!=='template'&&{id:source})};
+}
 async function sourceReader(root,version,source){
+  if(source?.kind==='bedrock'){
+    let identity;
+    try{if(source.id?.startsWith('bedrock:'))identity=JSON.parse(source.id.slice('bedrock:'.length));}catch{}
+    if(!Array.isArray(identity)||identity.length!==3||identity.some(value=>typeof value!=='string'))
+      throw localizedError('resource.error.sourcePath');
+    const [id,selectedRoot,revision]=identity;
+    const manifest=JSON.parse(await fs.readFile(path.join(root,core.manifest),'utf8'));
+    const view=await core.inspect(root,{...manifest,version});
+    const variant=view.variantRefs.find(item=>item.variantId===version&&item.edition==='bedrock');
+    for(const ref of variant?.sources??[]){
+      if(ref.sourceId!==id||ref.revision!==revision||(ref.selectedRoot!==undefined&&ref.selectedRoot!==selectedRoot))continue;
+      const reader=await readBedrockVariantSource(ref);
+      if(reader?.root!==selectedRoot)continue;
+      return Object.assign((key,limit)=>{
+        if(!bedrockResourceKey(key))throw localizedError('resource.error.sourcePath');
+        return reader.read(key,limit);
+      },{revision:()=>revision});
+    }
+    throw localizedError('resource.error.templateUnavailable');
+  }
   if(source?.kind==='external')return (key,limit,optional)=>resourceDirectories.read(root,source.id,key,limit,optional);
   if(source?.kind==='template'){
     let selected;
@@ -286,15 +401,17 @@ async function sourceReader(root,version,source){
       if(record?.kind==='directory'){
         if(!await resourceDirectories.permits(root,record))throw localizedError('resource.error.sourceGrant');
         const directory=await assertExternalDirectory(root,record.path);
-        return (key,limit)=>readDirectoryTemplate(directory,key,limit);
+        const revision=await core.readTemplateSourceRevision(root,source.id)??`directory:${source.id}`;
+        return Object.assign((key,limit)=>readDirectoryTemplate(directory,key,limit),{revision:()=>revision});
       }
       selected=(await readTemplateSources(root,version,[source.id],settings)).ready[0]?.source;
     }else selected=await templateSource(root,version);
     if(!selected)throw localizedError('resource.error.templateUnavailable');
-    return (key,limit)=>{
-      if(!templateKey(key))throw localizedError('resource.error.sourcePath');
+    return Object.assign((key,limit)=>{
+      if(!templateKey(key)&&!((selected.ref?.edition==='bedrock'||selected.locate?.(key)?.ref?.edition==='bedrock')&&bedrockResourceKey(key)))
+        throw localizedError('resource.error.sourcePath');
       return selected.read(key,limit);
-    };
+    },{revision:key=>selected.sourceRevision?.(key)??selected.notesRevision});
   }
   throw localizedError('resource.error.sourcePath');
 }
@@ -314,11 +431,77 @@ async function withTextureIdentity(identity,version,action){
   if(!matches())throw localizedError('project.contextChanged');
   const manifest=JSON.parse(await fs.readFile(path.join(root,core.manifest),'utf8'));
   if(manifest?.version!==version||!matches())throw localizedError('project.contextChanged');
-  return action(root);
+  return action(root,manifest);
+}
+const {normalizeProjectNotes,normalizeResourceRef,rebindProjectMarker,locateProjectRef}=require('./project-notes.cjs');
+function applyProjectNotesChange(data,change,acceptTarget){
+  const target=()=>{
+    const ref=normalizeResourceRef(change.target);
+    if(!ref||ref.missing||!acceptTarget(ref))throw localizedError('projectNotes.invalidTarget');
+    return ref;
+  };
+  const note=data.notes.find(entry=>entry.id===change?.id);
+  const marker=data.markers.find(entry=>entry.id===change?.id);
+  switch(change?.kind){
+    case 'saveNote': {
+      if(typeof change.body!=='string'||!change.body.trim()||(change.id&&!note))break;
+      const updatedAt=new Date().toISOString();
+      if(note){note.body=change.body;note.updatedAt=updatedAt;}
+      else data.notes.push({id:require('node:crypto').randomUUID(),body:change.body,targets:change.target?[target()]:[],createdAt:updatedAt,updatedAt});
+      return data;
+    }
+    case 'deleteNote':
+      if(!note)break;
+      data.notes=data.notes.filter(entry=>entry!==note);
+      for(const item of data.markers)if(item.noteId===note.id)delete item.noteId;
+      return data;
+    case 'markerStatus':
+      if(!marker||!['open','resolved','dismissed'].includes(change.status))break;
+      marker.status=change.status;
+      return data;
+    case 'rebindMarker':
+      if(!marker||!['sourceRef','targetRef'].includes(change.side))break;
+      return rebindProjectMarker(data,marker.id,change.side,target());
+  }
+  throw localizedError('projectNotes.invalidChange');
+}
+function packNotesTarget(root,manifest,ref){
+  return (ref.projectId===manifest.projectId||ref.projectId===root)&&(ref.scope==='family'||ref.variantId===manifest.version||
+    (manifest.schema===2&&Object.hasOwn(manifest.variants,ref.variantId)));
+}
+async function locatePackFamily(root,manifest,ref){
+  const versions=[manifest.version,...Object.keys(manifest.variants??{}).filter(id=>id!==manifest.version)];
+  const family=require('./models/entity-presets.cjs').listEntityTemplateCatalog().find(item=>item.familyId===ref.familyId);
+  for(const variantId of versions){
+    if(manifest.schema!==2)break;
+    const {models}=await core.readCreator(root,variantId);
+    const matching=models.filter(model=>model.template?.familyId===ref.familyId);
+    if(!matching.length)continue;
+    const {files}=await core.resources(root,{...manifest,version:variantId},true);
+    for(const entry of matching){
+      const resourceKey=[entry.model,...Object.values(entry.slots??{}).map(slot=>slot.png)].find(key=>files.has(key));
+      if(resourceKey)return {variantId,resourceKey,model:true};
+    }
+  }
+  if(!family)return null;
+  for(const variantId of versions){
+    const variant=manifest.variants?.[variantId]?.ref;
+    const edition=variant?.edition??'java',gameVersion=variant?.targetGameVersion??variantId;
+    const candidates=family.editions[edition]??[];
+    const exact=candidates.find(item=>item.sourceRef?.gameVersion===gameVersion);
+    const target=exact??candidates.find(item=>!item.sourceRef?.gameVersion);
+    if(target&&!target.missingGeometry)return {variantId,presetId:target.presetId};
+    if(target){
+      const {files}=await core.resources(root,{...manifest,version:variantId},true);
+      const resourceKey=target.originalVariants?.map(item=>item.texturePath).find(key=>files.has(key));
+      if(resourceKey)return {variantId,resourceKey};
+    }
+  }
+  return null;
 }
 async function writeTextureMeta(root,key,text){
   if(!root||typeof key!=='string'||!/\.png$/i.test(key))throw localizedError('main.error.pngPath');
-  const file=(await core.locateTexture(root,key))+'.mcmeta';
+  const file=(await core.locateTexture(root,key,true))+'.mcmeta';
   if(text==null||typeof text==='string'){if(text==null||!text.trim())await fs.rm(file,{force:true});else await fs.writeFile(file,text);return true;}
   const {frameDurationsMs}=text;if(!Array.isArray(frameDurationsMs)||!frameDurationsMs.length||frameDurationsMs.length>65535)throw localizedError('main.error.frameDurations');
   const previous=await fs.readFile(file,'utf8').catch(error=>{if(error.code==='ENOENT')return null;throw error;});
@@ -396,7 +579,520 @@ function directoryRecord(store,ctx,id){
   const record=store.get(id);
   return record&&record.root===ctx?.root&&record.version===ctx?.version?record:null;
 }
+let stage4RuleHost,stage4RuleWatcher,stage4RuleReloadTimer,stage4RuleRetryTimer,stage4RuleWatchError;
+const resourceGraphs=require('./resource-graph.cjs').createResourceGraphCache();
+let resourceRuleDiagnostics=[];
+function rulePluginHost(){
+  const userData=app.getPath('userData');
+  stage4RuleHost??=require('./rule-plugins.cjs').createRulePluginHost(userData);
+  if(stage4RuleWatcher||stage4RuleRetryTimer)return stage4RuleHost;
+  const root=path.join(userData,'plugins');
+  function failed(error){
+    clearTimeout(stage4RuleReloadTimer);
+    const changed=stage4RuleWatchError?.message!==error.message;
+    stage4RuleWatchError={file:root,message:error.message};
+    bootLog(`plugin-watch: ${error.message}`);
+    stage4RuleRetryTimer=setTimeout(()=>{
+      stage4RuleRetryTimer=undefined;
+      rulePluginHost();
+    },1000).unref();
+    if(changed)rulePluginNotify(false);
+  }
+  try{
+    fsSync.mkdirSync(root,{recursive:true});
+    const watcher=fsSync.watch(root,{recursive:true,persistent:false},()=>{
+      clearTimeout(stage4RuleReloadTimer);
+      stage4RuleReloadTimer=setTimeout(reloadRulePlugins,200);
+    });
+    stage4RuleWatcher=watcher;
+    watcher.on('error',error=>{
+      if(stage4RuleWatcher!==watcher)return;
+      stage4RuleWatcher=undefined;
+      watcher.close();
+      failed(error);
+    });
+    if(stage4RuleWatchError){
+      stage4RuleWatchError=undefined;
+      reloadRulePlugins();
+    }
+  }catch(error){
+    failed(error);
+  }
+  return stage4RuleHost;
+}
+function reloadRulePlugins(){
+  try{return rulePluginUpdate(rulePluginHost().reload());}
+  catch(error){return rulePluginUpdate({ok:false,errors:[{message:error.message}]});}
+}
+function rulePluginUpdate(result){
+  resourceRuleDiagnostics=result.errors??[];
+  return rulePluginNotify(result.ok);
+}
+function rulePluginNotify(ok){
+  resourceGraphs.invalidate();
+  const update={ok:ok&&!stage4RuleWatchError,errors:[...resourceRuleDiagnostics,...(stage4RuleWatchError?[stage4RuleWatchError]:[])]};
+  if(window&&!window.isDestroyed())window.webContents.send('stage4:rules:changed',update);
+  return update;
+}
+async function queryResourceGraph(ctx,request,method){
+  return withTextureIdentity(ctx?.root,ctx?.version,async(root,manifest)=>{
+    const variantId=request?.variantId??ctx.version;
+    if(variantId!==ctx.version&&(!manifest.variants||!Object.hasOwn(manifest.variants,variantId)))throw localizedError('project.contextChanged');
+    const selected={...manifest,version:variantId};
+    const view=await core.inspect(root,selected);
+    const variant=view.variantRefs.find(item=>item.variantId===variantId);
+    const diagnostics=[];
+    const template=await (async()=>{
+      const settings=ctx.templateTabId||variantId!==ctx.version?
+        await core.readResourceTabConfig(root,variantId,true):null;
+      const requestedTab=variantId===ctx.version&&ctx.templateTabId&&
+        (settings.tabs??settings.defaults).find(item=>item.kind==='template'&&item.id===ctx.templateTabId);
+      if(variant.edition==='bedrock'&&!requestedTab?.officialRef){
+        const resolved=await resolveTemplateReaders(variant.sources.map((_,index)=>index),async index=>{
+          return readBedrockVariantSource(variant.sources[index]);
+        },index=>variant.sources[index].sourceId);
+        diagnostics.push(...resolved.issues);
+        return mixTemplateSources(resolved.ready.map(({source})=>({
+          id:`bedrock:${JSON.stringify([source.ref.sourceId,source.root,source.ref.revision])}`,source
+        })));
+      }
+      if(settings){
+        const tab=requestedTab||missingTemplateTab(settings);
+        const result=await readTemplateSources(root,variantId,tab.sourceIds,settings,tab);
+        diagnostics.push(...result.issues);
+        return result.ready.length||settings.migrated?result.source:localTemplateArchive(root,variantId);
+      }
+      return templateSource(root,variantId);
+    })().catch(error=>{diagnostics.push({message:error.message});return null;});
+    const host=rulePluginHost();
+    const graph=await resourceGraphs.get(root,{variantId,variant,sourceIds:ctx.templateTabId?[ctx.templateTabId]:undefined,project:await core.resources(root,selected,true),
+      entries:view.entries,template,drawn:await core.listDrawnTextures(root,variantId),
+      notes:await core.readProjectNotes(root),projectId:view.projectId??root,
+      creator:manifest.schema===2?(await core.readCreator(root,variantId)).models:[],
+      families:require('./models/entity-presets.cjs').listEntityTemplateCatalog(),
+      staticOnly:method==='search'&&request?.mode==='default',
+      snapshot:host.snapshot(),diagnostics:[...resourceRuleDiagnostics,...(stage4RuleWatchError?[stage4RuleWatchError]:[]),...diagnostics]});
+    return withTextureIdentity(root,ctx.version,()=>graph[method]({...request,variantId}));
+  });
+}
+let stage4PackSource,stage4PackSourceId,stage4PackBaseline,stage4ModelSource,stage4PackPlan,stage4ModelRequest,stage4ModelSession;
+const stage4Pack=()=>require('./java-bedrock-conversion.cjs');
+let stage4SourceIds=Promise.resolve();
+function stage4SourceId(location){
+  const file=path.join(app.getPath('userData'),'stage4-source-ids.json');
+  const operation=stage4SourceIds.then(async()=>{
+    let links=[];
+    try{links=JSON.parse(await fs.readFile(file,'utf8'));}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+    const known=new Map(links);
+    const id=stage4Pack().localSourceId(location,known);
+    if(known.size!==links.length)await require('./source-catalog.cjs').atomicWrite(file,JSON.stringify([...known]));
+    return id;
+  });
+  stage4SourceIds=operation.catch(()=>{});
+  return operation;
+}
+const isStage4Draft=value=>value?.schema===1&&['bedrock','netease'].includes(value.target)&&
+  typeof value.targetVersion==='string'&&typeof value.draft?.id==='string'&&
+  /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value.draft.id);
+async function validateStage4PackDestination(destination){
+  const directory=stage4PackSource&&(await fs.lstat(stage4PackSource)).isDirectory()?stage4PackSource:null;
+  await stage4Pack().validateExportDestination(destination,project,directory);
+}
+const stage4NeteaseLayers=[];
+async function pickStage4Bedrock(title,gameVersion,root,ref){
+  const picked=await choose(t(title),false,[{name:'Bedrock Pack',extensions:['zip','mcpack']}]);
+  if(!picked)return null;
+  const reader=await archiveSource(picked,{edition:'bedrock',gameVersion,root,ref});
+  if(!reader||reader.reason&&reader.reason!=='no-resources')throw localizedError('stage4.invalidBaseline');
+  return reader;
+}
+async function readStage4File(file,limit){
+  if(!file)return null;
+  const handle=await fs.open(file,'r');
+  try{
+    const info=await handle.stat();
+    if(!info.isFile()||info.size>limit)throw localizedError('project.error.importSize');
+    const bytes=Buffer.alloc(info.size);
+    const {bytesRead}=await handle.read(bytes,0,bytes.length,0);
+    return bytes.subarray(0,bytesRead).toString('utf8').replace(/^\uFEFF/,'');
+  }finally{await handle.close();}
+}
+async function stage4Save(title,defaultPath,extensions){
+  const result=await dialog.showSaveDialog(window,{title:t(title),defaultPath,filters:[{name:extensions.join(' / ').toUpperCase(),extensions}]});
+  return result.canceled?null:result.filePath;
+}
 const actions={
+  'stage4:rules:list':()=>rulePluginHost().list(),
+  'stage4:rules:read':(pluginId,file)=>rulePluginHost().read(pluginId,file),
+  'stage4:rules:reload':()=>reloadRulePlugins(),
+  'stage4:rules:enabled':(pluginId,enabled)=>rulePluginUpdate(rulePluginHost().setEnabled(pluginId,enabled)),
+  'stage4:rules:edit':(pluginId,file,changes,expected)=>{
+    return rulePluginUpdate(rulePluginHost().edit(pluginId,file,changes,expected));
+  },
+  'stage4:rules:trial':(pluginId,kind,ruleId,input,draft)=>rulePluginHost().trial(pluginId,kind,ruleId,input,draft),
+  async 'stage4:pack:pick'(directory){
+    const picked=await choose(t('stage4.pickPack'),directory,[{name:'Java Pack',extensions:['zip','jar']}]);
+    if(!picked)return null;
+    const source=await fs.realpath(picked);
+    const key=await stage4SourceId(source);
+    stage4PackSource=source;
+    stage4PackSourceId=key;
+    return {name:path.basename(source),key};
+  },
+  async 'stage4:pack:baseline'(target,targetVersion,baseVersion,root,targetRef,baseRef){
+    let reader,configuredLayers;
+    const catalogRef=target==='netease'?(baseRef??(targetRef?.sourceId==='Mojang/bedrock-samples'?targetRef:undefined)):targetRef;
+    if(targetRef?.sourceId==='netease-configured'&&targetRef.digest&&target==='netease'&&targetRef.gameVersion===targetVersion){
+      const record=await configuredNetease(targetRef);
+      if(!record)throw localizedError('graph.configureNetease');
+      const selectedBase=catalogRef?.sourceId==='Mojang/bedrock-samples'&&catalogRef.gameVersion===baseVersion?catalogRef:record.baseBedrock;
+      const selectedRoot=root??(selectedBase===record.baseBedrock?record.baseRoot:undefined);
+      [reader,configuredLayers]=await Promise.all([
+        bedrock.cached(selectedBase,selectedRoot).then(source=>source??bedrock.download(selectedBase,selectedRoot)),
+        readNeteaseLayers(record).then(layers=>layers.map(layer=>({...layer,id:require('node:crypto').randomUUID(),targetVersion}))),
+      ]);
+    }else if(catalogRef?.sourceId==='Mojang/bedrock-samples'&&catalogRef.gameVersion===(target==='netease'?baseVersion:targetVersion)){
+      reader=await bedrock.cached(catalogRef,root);
+      if(!reader)reader=await bedrock.download(catalogRef,root);
+    }else{
+      reader=await pickStage4Bedrock('stage4.pickBaseline',target==='netease'?baseVersion:targetVersion,root,
+        target==='netease'?{channel:'release'}:undefined);
+    }
+    if(!reader)return null;
+    if(reader.reason||(target==='netease'&&reader.ref.channel!=='release'))throw localizedError('stage4.invalidBaseline');
+    if(configuredLayers)stage4NeteaseLayers.push(...configuredLayers);
+    stage4PackBaseline={target,targetVersion,reader};
+    return {name:reader.name,layers:configuredLayers?.map(layer=>({id:layer.id,name:layer.reader.name})),
+      baseVersion:configuredLayers?reader.ref.gameVersion:undefined};
+  },
+  async 'stage4:pack:layer'(targetVersion,kind,complete,root,remove){
+    if(!['full','patch'].includes(kind)||!Array.isArray(remove))throw localizedError('stage4.invalidBaseline');
+    const reader=await pickStage4Bedrock('stage4.pickLayer',targetVersion,root,{distribution:'netease'});
+    if(!reader)return null;
+    if(reader.reason&&(kind!=='patch'||!remove.length))throw localizedError('stage4.invalidBaseline');
+    const id=require('node:crypto').randomUUID();
+    if(stage4NeteaseLayers.length>=32)stage4NeteaseLayers.shift();
+    stage4NeteaseLayers.push({id,targetVersion,kind,complete,remove,reader});
+    return {id,name:reader.name};
+  },
+  async 'stage4:pack:preview'(request){
+    stage4PackPlan=null;
+    const {source,target,targetVersion,resourceKeys,draft,overrides,sourceVersion,sourceRoot,layerIds}=request;
+    if(source==='file'&&!stage4PackSource||source!=='file'&&(source!=='variant'||!project))
+      throw localizedError('stage4.selectSource');
+    const identity=source==='file'?{sourcePath:stage4PackSource,sourceId:stage4PackSourceId,sourceVersion,sourceRoot}:{root:project,variants:request.variants};
+    const host=rulePluginHost();
+    const reload=host.reload();
+    if(!reload.ok)return {ruleReload:{errors:reload.errors,snapshotId:reload.snapshot.id}};
+    const targetReader=stage4PackBaseline?.target===target&&stage4PackBaseline?.targetVersion===targetVersion?
+      stage4PackBaseline.reader:undefined;
+    if(!targetReader)throw localizedError('stage4.baselineRequired');
+    const layers=Array.isArray(layerIds)?layerIds.map(id=>stage4NeteaseLayers.find(layer=>layer.id===id&&layer.targetVersion===targetVersion)):[];
+    if(target==='netease'&&(!layers.length||layers.some(layer=>!layer)))throw localizedError('stage4.layerRequired');
+    const baseline=target==='netease'?{baseBedrock:targetReader,
+      neteaseBaseline:{neteaseVersion:targetVersion,baseBedrock:targetReader.ref,deltaLayers:layers}}:{targetReader};
+    stage4PackPlan=await require('./java-bedrock-conversion.cjs').previewJavaBedrockConversion(
+      {...identity,target,targetVersion,resourceKeys,draft,overrides},{snapshot:reload.snapshot,...baseline});
+    return stage4PackPlan;
+  },
+  async 'stage4:pack:openDraft'(){
+    const file=await choose(t('stage4.reopenDraft'),false,[{name:'JSON',extensions:['json']}]);
+    if(!file)return null;
+    const value=JSON.parse(await readStage4File(file,4*1024*1024));
+    if(!isStage4Draft(value))
+      throw localizedError('stage4.invalidDraft');
+    return value;
+  },
+  async 'stage4:pack:saveDraft'(value){
+    const destination=await stage4Save('stage4.saveDraft','conversion-draft.json',['json']);
+    if(!destination)return null;
+    await validateStage4PackDestination(destination);
+    if(!isStage4Draft(value))throw localizedError('stage4.invalidDraft');
+    const bytes=stage4Pack().portableJson(value);
+    try{await stage4Pack().writeNew(destination,bytes);}
+    catch(error){
+      if(error.code!=='EEXIST')throw error;
+      const handle=await fs.open(destination,'r+');
+      try{
+        const info=await handle.stat();
+        const entry=await fs.lstat(destination);
+        if(!entry.isFile()||info.nlink!==1||info.ino!==entry.ino||info.dev!==entry.dev||info.size>4*1024*1024||
+            !isStage4Draft(JSON.parse(await handle.readFile('utf8'))))throw localizedError('stage4.invalidDraft');
+        await handle.write(bytes,0,bytes.length,0);
+        await handle.truncate(bytes.length);
+      }finally{await handle.close();}
+    }
+    return destination;
+  },
+  async 'stage4:pack:export'(id,confirmed){
+    if(stage4PackPlan?.planId!==id)throw localizedError('stage4.previewRequired');
+    const destination=await stage4Save('stage4.exportPack',`${path.basename(stage4PackPlan.draft.packName)}.mcpack`,['mcpack','zip']);
+    if(!destination)return null;
+    return require('./java-bedrock-conversion.cjs').exportJavaBedrockConversion({planId:id,destination,confirmed});
+  },
+  async 'stage4:pack:report'(id){
+    if(stage4PackPlan?.planId!==id)throw localizedError('stage4.previewRequired');
+    const destination=await stage4Save('stage4.exportReport','conversion-report.json',['json']);
+    if(!destination)return null;
+    await stage4Pack().exportJavaBedrockReport(id,destination);
+    return destination;
+  },
+  async 'stage4:model:pick'(){
+    const selected=await choose(t('stage4.pickModel'),false,[{name:'JSON / Blockbench',extensions:['json','bbmodel']}]);
+    if(!selected)return null;
+    stage4ModelSource=await modelAuthorization.grant(selected,false);
+    if(!stage4ModelSource)throw localizedError('model.error.invalidPath');
+    if(stage4ModelSession)await getModelService()('close',stage4ModelSession);
+    stage4ModelSession=null;
+    stage4ModelRequest=null;
+    return {name:path.basename(stage4ModelSource)};
+  },
+  async 'stage4:model:preview'({sourceFormat,targetFormat,targetVersion,multiSlot,geometryId}){
+    if(!stage4ModelSource)throw localizedError('stage4.selectSource');
+    stage4ModelRequest=null;
+    const input=await readStage4File(stage4ModelSource,64*1024*1024);
+    const detected=require('./models/model-conversion.cjs').detectModelFormat(JSON.parse(input),stage4ModelSource);
+    const format=sourceFormat||detected||undefined,service=getModelService();
+    if(stage4ModelSession)await service('close',stage4ModelSession);
+    stage4ModelSession=null;
+    if(format){
+      const opened=await modelAuthorization.invoke(service,'open',{mode:'file',filePath:stage4ModelSource,formatHint:format,geometryId});
+      if(!opened.ok)throw localizedError(opened.messageKey,opened.vars);
+      if(!opened.value)throw localizedError('stage4.selectSource');
+      stage4ModelSession={sessionId:opened.value.sessionId,expectedRev:opened.value.rev};
+    }
+    const request={...stage4ModelSession,...(!format&&{input}),sourceFormat:format,targetFormat,targetVersion,multiSlot,geometryId};
+    const result=await modelAuthorization.invoke(service,'previewModelConversion',request);
+    if(!result.ok)throw localizedError(result.messageKey,result.vars);
+    if(result.value.outputs.length)stage4ModelRequest=request;
+    const {outputs,...report}=result.value;
+    return {...report,outputs:outputs.map(output=>({slot:output.slot,textureSlots:output.textureSlots}))};
+  },
+  async 'stage4:model:export'(confirmLossy){
+    if(!stage4ModelRequest)throw localizedError('stage4.previewRequired');
+    const result=await modelAuthorization.invoke(getModelService(),'exportModelConversion',{...stage4ModelRequest,confirmLossy});
+    if(!result.ok)throw localizedError(result.messageKey,result.vars);
+    return result.value.paths;
+  },
+  async 'source:catalog'({edition='java',refresh=false,requestId=null}={}){
+    const emit=requestId?(payload)=>{
+      try{if(window&&!window.isDestroyed())window.webContents.send('source:catalog-chunk',{requestId,...payload});}catch{}
+    }:null;
+    if(edition==='java')return official.versions(refresh,emit);
+    if(edition==='bedrock')return bedrock.versions(refresh,emit);
+    if(edition==='netease'){
+      const configured=await neteaseSources();
+      const variants=await Promise.all((await projects()).map(({root})=>core.projectVariants(root).catch(()=>[])));
+      const known=new Map();
+      const add=(ref,record)=>{
+        const key=JSON.stringify([ref.sourceId,ref.edition,ref.distribution,ref.gameVersion,ref.channel,ref.revision,ref.digest??null]);
+        const base=record?.baseBedrock?.gameVersion;
+        const label=[ref.gameVersion,base,ref.digest?.slice(0,12)??(ref.revision!==ref.gameVersion?ref.revision:null)].filter(Boolean).join(' · ');
+        if(!known.has(key))known.set(key,{key,label,ref});
+      };
+      for(const record of configured)add(neteaseRef(record),record);
+      for(const variant of variants.flat()){
+        for(const ref of variant.sources.filter(source=>source.distribution==='netease'))add(ref);
+      }
+      return {versions:await Promise.all([...known.values()].map(async row=>{
+        const reader=await neteaseReader(row.ref).catch(()=>null);
+        return {...row,cached:Boolean(reader&&!reader.reason),downloadable:false};
+      }))};
+    }
+    if(edition==='cem'){
+      const {revision}=await getCemProvider().onlineIndex(refresh);
+      return {versions:[{ref:{sourceId:'cem-template-loader',edition:'java',distribution:'cem',channel:'catalog',
+        gameVersion:'unknown',revision,digest:null},cached:true,root:''}]};
+    }
+    throw new Error('Unknown source edition');
+  },
+  async 'source:download'({ref,root}){
+    if(ref.edition==='java')return official.downloadSource(ref);
+    if(ref.distribution==='netease')throw localizedError('graph.configureNetease');
+    return sourceSummary(await bedrock.download(ref,root));
+  },
+  async 'source:pickArchive'({edition='java',gameVersion}={}){
+    const file=await choose(t('main.dialog.openPack'),false,[{name:'ZIP / JAR',extensions:['zip','jar','mcpack']}]);
+    if(!file)return null;
+    const reader=await archiveSource(file,{edition,gameVersion});
+    sourceFiles.add(reader.path);
+    return sourceSummary(reader);
+  },
+  async 'source:archive'({ref,root}){
+    if(ref?.sourceId==='netease-configured'){
+      const reader=await neteaseReader(ref);
+      return reader?sourceSummary(reader):null;
+    }
+    if(ref?.sourceId==='mojang-java'){
+      const reader=await official.cachedArchive(ref);
+      return reader?sourceSummary(reader):null;
+    }
+    if(ref?.sourceId==='Mojang/bedrock-samples'){
+      const reader=await bedrock.cached(ref,root);
+      return reader?sourceSummary(reader):null;
+    }
+    if(!sourceFiles.has(ref.sourceId))throw new Error('Archive selection required');
+    const reader=await archiveSource(ref.sourceId,{edition:ref.edition,gameVersion:ref.gameVersion,root});
+    if(!sameSource(ref,reader?.ref))throw new Error('Local archive revision changed');
+    return sourceSummary(reader);
+  },
+  async 'creator:texture-template-pick'(){
+    const file=await choose(t('projectNotes.templateSource'),false,[{name:'ZIP / JAR',extensions:['zip','jar','mcpack']}]);
+    if(!file)return null;
+    const reader=await archiveSource(file);
+    sourceFiles.add(reader.path);
+    return {ref:reader.ref,sourceKey:path.basename(reader.path),roots:reader.roots,root:reader.root,keys:reader.keys.filter(key=>/\.png$/i.test(key))};
+  },
+  async 'creator:texture-template-read'(ref,root,key){
+    if(!sourceFiles.has(ref?.sourceId))throw localizedError('projectNotes.invalidTarget');
+    const reader=await archiveSource(ref.sourceId,{root});
+    if(!sameSource(ref,reader.ref)||typeof key!=='string'||!/\.png$/i.test(key))throw localizedError('projectNotes.invalidTarget');
+    const bytes=await reader.read(key,mediaLimit);
+    if(!bytes)throw localizedError('projectNotes.missing');
+    return `data:image/png;base64,${bytes.toString('base64')}`;
+  },
+  async 'source:neteaseDiff'({neteaseVersion,neteaseSource,baseBedrock,baseRoot,preview,previewRoot,deltaLayers=[]}){
+    async function local(ref,root){
+      if(!sourceFiles.has(ref.sourceId))throw new Error('Archive selection required');
+      const reader=await archiveSource(ref.sourceId,{edition:'bedrock',gameVersion:ref.gameVersion,root});
+      if(!reader||!sameSource(reader.ref,{...ref,channel:'local'}))throw new Error('Local archive revision changed');
+      return reader;
+    }
+    async function international(ref,root){
+      if(!ref)return null;
+      if(ref.distribution==='local'){
+        const reader=await local(ref,root);
+        return {...reader,ref,locate:key=>reader.locate(key)?{...reader.locate(key),ref}:null};
+      }
+      return bedrock.cached(ref,root);
+    }
+    const saved=neteaseSource?await configuredNetease(neteaseSource):null;
+    if(neteaseSource&&!saved)throw localizedError('graph.configureNetease');
+    if(saved){
+      neteaseVersion=saved.neteaseVersion;
+      baseBedrock??=saved.baseBedrock;
+      if(sameSource(baseBedrock,saved.baseBedrock))baseRoot??=saved.baseRoot;
+    }
+    const [base,target,savedLayers,layers]=await Promise.all([
+      international(baseBedrock,baseRoot).catch(()=>null),international(preview,previewRoot).catch(()=>null),
+      saved?readNeteaseLayers(saved):[],
+      Promise.all(deltaLayers.map(async layer=>({...layer,reader:await local(layer.ref,layer.root)})))]);
+    return neteaseDiff({neteaseVersion,baseBedrock:base?.ref??baseBedrock,deltaLayers:[...savedLayers,...layers]},base,target);
+  },
+  async 'source:neteaseVersions'({neteaseVersion,baseBedrock,refresh=false}){
+    const catalog=await bedrock.versions(refresh);
+    return {neteaseVersion,baseBedrock:baseBedrock??null,offline:catalog.offline,
+      releases:catalog.versions.filter(row=>row.ref.channel==='release'),
+      previews:catalog.versions.filter(row=>row.ref.channel==='preview')};
+  },
+  async 'source:saveNetease'({neteaseVersion,baseBedrock,baseRoot,deltaLayers=[]}){
+    if(typeof neteaseVersion!=='string'||!neteaseVersion.trim()||!deltaLayers.length)
+      throw localizedError('graph.configureNetease');
+    neteaseVersion=neteaseVersion.trim();
+    const base=await bedrock.cached(baseBedrock,baseRoot);
+    if(!base||base.reason||base.ref.channel!=='release')throw localizedError('stage4.invalidBaseline');
+    const layers=await Promise.all(deltaLayers.map(async layer=>{
+      if(!sourceFiles.has(layer.ref?.sourceId))throw localizedError('stage4.invalidBaseline');
+      const reader=await archiveSource(layer.ref.sourceId,{edition:'bedrock',gameVersion:neteaseVersion,root:layer.root});
+      if(reader.reason||!sameSource(reader.ref,layer.ref))throw localizedError('stage4.invalidBaseline');
+      return {ref:reader.ref,root:reader.root,kind:'patch'};
+    }));
+    const operation=neteaseWrites.then(async()=>{
+      const records=await neteaseSources();
+      const record={neteaseVersion,baseBedrock:base.ref,baseRoot:base.root,deltaLayers:layers};
+      const ref=neteaseRef(record);
+      await atomicWrite(neteaseIndex,JSON.stringify([...records.filter(item=>!sameSource(ref,neteaseRef(item))),record]));
+      return ref;
+    });
+    neteaseWrites=operation.catch(()=>{});
+    return operation;
+  },
+  async 'source:addVariant'({variant,root:sourceRoot}){
+    const root=project;
+    const sources=await Promise.all(variant.sources.map(async (ref,index)=>{
+      if(!ref.digest)throw new Error('Select a locked source');
+      const selectedRoot=(Array.isArray(sourceRoot)?sourceRoot[index]:sourceRoot)??ref.selectedRoot;
+      const reader=ref.sourceId==='netease-configured'?await neteaseReader(ref):ref.distribution==='local'&&sourceFiles.has(ref.sourceId)?
+        await archiveSource(ref.sourceId,{edition:ref.edition,gameVersion:ref.gameVersion,root:selectedRoot}):
+        await bedrock.cached(ref,selectedRoot);
+      if(!reader||reader.reason||!sameSource(ref,reader.ref))throw new Error('Source revision or root unavailable');
+      return {id:index,source:reader};
+    }));
+    if(root!==project)throw localizedError('main.error.contextRetry');
+    await core.addSourceVariant(root,{...variant,sources:sources.map(({source})=>({...source.ref,selectedRoot:source.root}))},
+      mixTemplateSources(sources));
+    return enter(root);
+  },
+  'project:notes-read':ctx=>withTextureIdentity(ctx?.root,ctx?.version,root=>core.readProjectNotes(root)),
+  'creator:notes-normalize':data=>normalizeProjectNotes(data),
+  'creator:texture-notes-change':(data,change)=>applyProjectNotesChange(normalizeProjectNotes(data),change,ref=>
+    ref.projectId==='standalone-texture'&&ref.variantId==='default'&&ref.resourceKey==='texture'),
+  'project:notes-write':(ctx,change)=>withTextureIdentity(ctx?.root,ctx?.version,(root,manifest)=>
+    core.saveProjectNotes(root,data=>applyProjectNotesChange(data,change,ref=>packNotesTarget(root,manifest,ref)))),
+  'project:notes-locate':(ctx,ref,region,includeOutput=false)=>withTextureIdentity(ctx?.root,ctx?.version,async(root,manifest)=>{
+    const result=locateProjectRef(ref,region);
+    if(!result)return null;
+    if(!packNotesTarget(root,manifest,result.ref)){
+      const target=result.ref;
+      const {markers}=await core.readProjectNotes(root);
+      const stored=markers.some(({targetRef})=>['projectId','variantId','sourceRevision','resourceKey','partId','boneId','faceId','slotId']
+        .every(field=>targetRef[field]===target[field]));
+      if(!stored)return null;
+      const draftId=target.projectId,resourceKey=target.resourceKey;
+      const kind=/\.png$/i.test(resourceKey)?'texture':/\.geo\.json$/i.test(resourceKey)?'model':null;
+      const {variantId,sourceRevision}=target;
+      const output=kind&&getConversion().resolveJavaBedrockPreviewResource({draftId,resourceKey,variantId,sourceRevision});
+      if(!output)return {...result,missing:true};
+      const conversion={kind,draftId,resourceKey,variantId,sourceRevision,side:output.side};
+      if(includeOutput===true){
+        if(kind==='texture')conversion.srcUrl=`data:image/png;base64,${Buffer.from(output.bytes).toString('base64')}`;
+        else{
+          const {parseGeoModel}=require('./models/geo-model.cjs');
+          const name=path.posix.basename(resourceKey),{ir}=parseGeoModel(Buffer.from(output.bytes),{format:'bedrock',name,
+            geometryId:target.partId?.startsWith('geometry.')?target.partId:undefined});
+          conversion.model={sessionId:'',rev:'',title:name,mode:'file',projectRoot:null,packVersion:null,modelPath:null,
+            ir,entry:{id:resourceKey,name,format:'bedrock',slots:{}},slotSurfaces:[],diagnostics:[]};
+        }
+      }
+      return {...result,missing:false,conversion};
+    }
+    if(result.missing)return result;
+    if(result.ref.scope==='family'){
+      const destination=await locatePackFamily(root,manifest,result.ref);
+      return {...result,missing:!destination,destination};
+    }
+    const {resourceKey:key,sourceId,variantId}=result.ref;
+    let available;
+    if(sourceId&&sourceId!=='pack'){
+      try{
+        const settings=await core.readResourceTabConfig(root,variantId,true);
+        if(sourceId.startsWith('bedrock:')){
+          const read=await sourceReader(root,variantId,{kind:'bedrock',id:sourceId});
+          available=read.revision(key)===result.ref.sourceRevision&&await read(key,mediaLimit)!=null;
+        }else if(sourceId==='template'&&variantId===ctx.version){
+          const source=await templateSource(root,variantId);
+          available=source?.keys.includes(key)&&source.sourceRevision(key)===result.ref.sourceRevision;
+        }else{
+          const tab=sourceId==='template'?missingTemplateTab(settings):undefined;
+          const {source}=await readTemplateSources(root,variantId,tab?.sourceIds??[sourceId],settings,tab);
+          available=source.keys.includes(key)&&source.sourceRevision(key)===result.ref.sourceRevision;
+        }
+      }catch(error){
+        if(!['resource.templateInvalidConfig','resource.error.templateUnavailable','resource.error.sourceGrant','resource.error.sourcePath'].includes(error.messageKey)&&error.code!=='ENOENT')throw error;
+        available=false;
+      }
+    }else{
+      available=variantId===ctx.version?
+        await core.locateResource(root,variantId,key).then(()=>true,error=>{
+          if(error.messageKey==='project.error.missingResource'||error.code==='ENOENT')return false;
+          throw error;
+        }):(await core.resources(root,{...manifest,version:variantId},true)).files.has(key);
+      if(!available&&/\.png$/i.test(key))
+        available=(await core.listTextureProjects(root,variantId)).includes(key);
+    }
+    return {...result,missing:!available};
+  }),
   async 'project:texture-project-list'(){if(!project)throw localizedError('main.error.noProject');const root=project;return core.listTextureProjects(root,(await core.inspect(root)).version);},
   async 'project:texture-project-read'(version,key){if(!project)throw localizedError('main.error.noProject');return core.readTextureProject(project,version,key);},
   async 'project:texture-project-save'(version,key,snapshot,identity){return withTextureIdentity(identity,version,root=>core.saveTextureProject(root,version,key,snapshot));},
@@ -418,17 +1114,32 @@ const actions={
     const filePath=picked.filePaths[0],result=codec.decodeAse(await readImportFile(filePath,codec.LIMITS.maxFileBytes));
     return {filePath,...result};
   },
-  async 'local:open'(){
+  async 'local:open'(scope){
+    if(scope==='extensions')return localTextureExtensions;
+    if(scope==='creator'){
+      const picked=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[
+        {name:t('creator.hub.openExisting'),extensions:[...localTextureExtensions,'json','bbmodel']},
+      ]});
+      if(picked.canceled)return null;
+      const file=picked.filePaths[0];
+      if(/^model\.project\.json$/i.test(path.basename(file)))
+        return {kind:'project',path:await modelAuthorization.grant(path.dirname(file),true)};
+      if(/\.(json|bbmodel)$/i.test(file))
+        return {kind:'model',path:await modelAuthorization.grant(file,false)};
+      return {kind:'texture',texture:await readLocalTexture(await localTextures.authorize(file))};
+    }
     const picked=await dialog.showOpenDialog(window,{properties:['openFile','multiSelections'],filters:localTextureFilters});
     return picked.canceled?[]:Promise.all(picked.filePaths.map(async file=>readLocalTexture(await localTextures.authorize(file))));
   },
   async 'local:pick-save'(defaultPath,format){
-    if(!['ase','png','either'].includes(format))throw localizedError('main.error.authorizeSave');
-    const filters=format==='either'?(/\.png$/i.test(defaultPath)?localTextureFilters:[...localTextureFilters].reverse()):
-      [localTextureFilters[format==='ase'?1:0]];
+    if(!['ase','png','either','rpmtex'].includes(format))throw localizedError('main.error.authorizeSave');
+    const imageFilters=localTextureFilters.slice(0,2);
+    const filters=format==='either'?(/\.png$/i.test(defaultPath)?imageFilters:imageFilters.reverse()):
+      [localTextureFilters[{png:0,ase:1,rpmtex:2}[format]]];
     const picked=await dialog.showSaveDialog(window,{defaultPath,filters});
     if(picked.canceled)return null;
-    if((format==='ase'&&!/\.(ase|aseprite)$/i.test(picked.filePath))||(format==='png'&&!/\.png$/i.test(picked.filePath)))
+    if((format==='ase'&&!/\.(ase|aseprite)$/i.test(picked.filePath))||(format==='png'&&!/\.png$/i.test(picked.filePath))
+      ||(format==='rpmtex'&&!/\.rpmtex$/i.test(picked.filePath))||(format==='either'&&!/\.(png|ase|aseprite)$/i.test(picked.filePath)))
       throw localizedError('main.error.authorizeSave');
     const filePath=await localTextures.authorize(picked.filePath);
     return {filePath,identity:localTextures.key(filePath)};
@@ -443,7 +1154,8 @@ const actions={
       bytes=Buffer.from(match[1],'base64');
       const codec=require('./tools/codec.cjs'),image=codec.decodePng(bytes,{maxPixels:4096*4096,maxWidth:4096,maxHeight:4096});
       bytes=codec.encodePng(image.width,image.height,image.data);
-    }else bytes=require('./tools/aseprite.cjs').encodeAse(payload?.ase);
+    }else if(/\.rpmtex$/i.test(filePath))bytes=require('./texture-project.cjs').encode(payload?.snapshot);
+    else bytes=require('./tools/aseprite.cjs').encodeAse(payload?.ase);
     await localTextures.write(filePath,bytes);
     return {filePath,identity:localTextures.key(filePath)};
   },
@@ -526,21 +1238,29 @@ const actions={
   toolCancel(jobId){return getTools().toolCancel(jobId);},
   async migrate(){const root=project;if(!await confirmBusiness({title:t('main.dialog.migrateAction'),message:t('main.dialog.migrate'),detail:t('main.dialog.migrateDetail'),confirmLabel:t('main.dialog.migrateAction')}))return null;if(project!==root)return null;await core.migrate(root);return enter(root);},
   async switchVersion(id){await core.switchVersion(project,id);return enter(project);},
-  async addVersion(id,mode){
+  async addVersion(id,mode,ref){
     const root=project,current=await core.inspect(root);
-    if(current.legacy||current.versionIds.includes(id))throw localizedError('project.error.versionUnavailable');
-    if(typeof id!=='string'||!/^\d+(?:\.\d+){1,3}$/.test(id))throw localizedError('main.error.chooseOfficial');
+    if(current.legacy||current.variantRefs.some(item=>item.edition==='java'&&item.targetGameVersion===id&&
+      (!ref||!item.sources.length||item.sources.some(source=>sameSource({...source,digest:null},{...ref,digest:null})&&
+        (!source.digest||!ref.digest||source.digest===ref.digest)))))
+      throw localizedError('project.error.versionUnavailable');
+    const experimental=ref?.edition==='java'&&ref.gameVersion===id&&ref.channel!=='release';
+    if(typeof id!=='string'||(!experimental&&!/^\d+(?:\.\d+){1,3}$/.test(id)))throw localizedError('main.error.chooseOfficial');
     let format,converted;
     if(mode==='convert'){
-      if(!convertible.includes(current.version)||!convertible.includes(id))throw localizedError('main.error.noConversionRule');
+      if(current.edition!=='java'||!convertible.includes(current.version)||!convertible.includes(id))throw localizedError('main.error.noConversionRule');
       const from=readClient(await official.client(current.version),current.version),to=readClient(await official.client(id),id);
       await unchanged(root,current.version);
       converted=await getConversion().buildConversion(root,current.version,id,from,to);
     }else{
-      ({format}=await resolveCreationVersion(id,{releaseCatalog:official}));
+      if(experimental)format=await official.sourceFormat(ref);
+      else ({format}=await resolveCreationVersion(id,{releaseCatalog:official}));
     }
     await unchanged(root,current.version);
-    await core.addVersion(root,id,format,converted);
+    let variantId=id,suffix=2;
+    if(current.versionIds.includes(variantId))variantId=`java-${id}`;
+    while(current.versionIds.includes(variantId))variantId=`java-${id}-${suffix++}`;
+    await core.addVersion(root,variantId,format,converted,{targetGameVersion:id,source:ref});
     return enter(root);
   },
   async verifyOutput(){const root=project,view=await core.inspect(root);if(view.legacy)throw localizedError('main.error.migrationRequired');const outDir=await core.resolveDir(root,'output');const result=await dialog.showOpenDialog(window,{title:t('main.dialog.pickVerified',{version:view.version}),defaultPath:path.join(root,outDir),properties:['openFile'],filters:[{name:t('main.dialog.packFilter'),extensions:['zip']}]});if(result.canceled)return null;const file=await fs.realpath(result.filePaths[0]);if(!await confirmBusiness({title:t('main.dialog.recordQa'),message:t('main.dialog.verifyOutput',{version:view.version}),detail:file,confirmLabel:t('main.dialog.recordQa')}))return null;await unchanged(root,view.version);const sha256=require('node:crypto').createHash('sha256').update(await fs.readFile(file)).digest('hex');await core.log(root,view.version,t('main.log.manualQa'),{file,sha256});return file;},
@@ -556,7 +1276,80 @@ const actions={
   async releases(){const catalog=await official.releases(true);return {...catalog,projectIds:catalog.ids.filter(resourcePackRelease),convertible};},
   async download(id){await official.manage('normal',id);return id;},
   async downloads(){return official.status();},
-  async downloadSource(config){return official.save(config);},
+  async downloadSource(config){
+    await official.save(config);
+    const {settings}=await official.status();
+    bedrock.setSource({source:settings.bedrockSource,custom:settings.bedrockCustom});
+  },
+  async 'source:probe'(){
+    const fetcher=(...args)=>require('electron').net.fetch(...args);
+    const probe=async(id,url)=>{
+      const start=Date.now();
+      try{
+        const res=await fetcher(url,{method:'HEAD',signal:AbortSignal.timeout(5000)});
+        return {id,ok:res.ok||res.status===405||res.status===403,status:res.status,ms:Date.now()-start};
+      }catch(error){
+        return {id,ok:false,status:0,ms:Date.now()-start,error:String(error?.message||error)};
+      }
+    };
+    const results=await Promise.all([
+      probe('java-bmclapi','https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json'),
+      probe('java-official','https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'),
+      probe('bedrock-official','https://api.github.com/repos/Mojang/bedrock-samples'),
+      probe('bedrock-ghfast','https://ghfast.top/'),
+      probe('bedrock-ghproxy','https://gh-proxy.com/'),
+    ]);
+    return {results};
+  },
+  async 'previewCache:get'(keys){
+    const dir=path.join(cachePath(app.getPath('userData')),'preview-thumbs');
+    const out={};
+    if(!Array.isArray(keys)||!keys.length)return out;
+    const crypto=require('node:crypto');
+    await Promise.all(keys.slice(0,120).map(async key=>{
+      if(typeof key!=='string'||!key)return;
+      const hash=crypto.createHash('sha256').update(key).digest('hex');
+      for(const [ext,mime] of [['webp','image/webp'],['png','image/png']]){
+        const file=path.join(dir,`${hash}.${ext}`);
+        try{
+          const bytes=await fs.readFile(file);
+          if(bytes.length>0&&bytes.length<=512*1024){
+            out[key]=`data:${mime};base64,${bytes.toString('base64')}`;
+            return;
+          }
+        }catch{}
+      }
+    }));
+    return out;
+  },
+  async 'previewCache:put'(entries){
+    if(!Array.isArray(entries)||!entries.length)return {saved:0};
+    const dir=path.join(cachePath(app.getPath('userData')),'preview-thumbs');
+    await fs.mkdir(dir,{recursive:true});
+    const crypto=require('node:crypto');
+    let saved=0;
+    await Promise.all(entries.slice(0,64).map(async item=>{
+      if(!item||typeof item.key!=='string'||typeof item.dataUrl!=='string')return;
+      const match=/^data:image\/(webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(item.dataUrl);
+      if(!match)return;
+      const bytes=Buffer.from(match[2],'base64');
+      if(!bytes.length||bytes.length>512*1024)return;
+      const hash=crypto.createHash('sha256').update(item.key).digest('hex');
+      const file=path.join(dir,`${hash}.${match[1]}`);
+      try{await atomicWrite(file,bytes);saved++;}catch{}
+    }));
+    return {saved};
+  },
+  async 'previewCache:clear'(){
+    const dir=path.join(cachePath(app.getPath('userData')),'preview-thumbs');
+    let removed=0;
+    try{
+      const files=await fs.readdir(dir);
+      removed=files.length;
+      await fs.rm(dir,{recursive:true,force:true});
+    }catch{}
+    return {removed};
+  },
   async downloadAction(action,id){if(action==='delete'&&!await confirmBusiness({title:t('main.dialog.deleteCacheAction'),message:t('main.dialog.deleteCache',{version:id}),detail:t('main.dialog.deleteCacheDetail'),confirmLabel:t('main.dialog.deleteCacheAction'),danger:true}))return;await official.manage(action,id);},
   async officialTemplate(){const root=project,{version}=await core.inspect(root);if(version===compatibleVersion)throw localizedError('project.compatibleImport');const file=await official.client(version);await official.prepareTemplateAssets(version).catch(()=>{});return withTextureIdentity(root,version,async()=>{await core.template(root,file);await storeTemplate(root,version,null);return core.inspect(root);});},
   async convert(target,mode){const root=project,{version,legacy}=await core.inspect(root);if(!convertible.includes(version)||!convertible.includes(target)||version===target)throw localizedError('main.error.noBasicConversion');const file=path.basename(root)+'-'+target+(mode==='overlay'?'-overlay':'')+'.zip';const saved=await dialog.showSaveDialog(window,{title:t('main.dialog.saveConversion'),defaultPath:legacy?file:path.join(root,await core.resolveDir(root,'output'),file),filters:[{name:t('main.dialog.packFilter'),extensions:['zip']}]});if(saved.canceled)return null;const from=readClient(await official.client(version),version),to=readClient(await official.client(target),target);await unchanged(root,version);const result=await getConversion().convert(root,version,target,from,to,saved.filePath,mode);if(!legacy&&mode!=='overlay')await core.log(root,version,t('main.log.saveConversion'),{target,...result});return result;},
@@ -564,54 +1357,101 @@ const actions={
     const root=location,importSource=input.importing?source:null;
     if(!root)throw localizedError('main.error.projectFolderRequired');
     if(input.importing&&!importSource)throw localizedError('main.error.importSourceRequired');
-    const {version,format}=await resolveCreationVersion(input.version,{importing:Boolean(importSource),releaseCatalog:official});
-    await core.create({root,name:input.name.trim(),version,format,description:input.description,source:importSource?.path,kind:importSource?.kind});
+    const ref=input.ref;
+    let reader,version,format;
+    if(importSource&&ref&&ref.edition!=='java')throw localizedError('project.importJavaOnly');
+    if(ref?.edition==='java'&&ref.gameVersion!==input.version)throw localizedError('main.error.chooseOfficial');
+    if(ref?.edition==='bedrock'&&!importSource){
+      reader=ref.distribution==='netease'?await neteaseReader(ref):await bedrock.cached(ref,input.sourceRoot);
+      if(!reader||reader.reason)throw localizedError('stage4.baselineRequired');
+      version=ref.gameVersion;
+    }else if(ref?.edition==='java'&&ref.channel!=='release'){
+      version=ref.gameVersion;
+      format=await official.sourceFormat(ref);
+    }else{
+      ({version,format}=await resolveCreationVersion(input.version,{importing:Boolean(importSource),releaseCatalog:official}));
+    }
+    await core.create({root,name:input.name.trim(),version,format,description:input.description,source:importSource?.path,kind:importSource?.kind,
+      variantSource:reader?.ref??ref,sourceRoot:reader?.root});
     return {...await enter(root),compatibleImport:version===compatibleVersion};
   },
   async refresh(){const root=project,view=await core.inspect(root);if(project===root)projectVersion=view.version;return view;},
   async scope(value){await core.configure(project,{scope:value});return core.inspect(project);},
   async createNamespace(ns){if(!project)throw localizedError('main.error.noProject');return core.createNamespace(project,ns);},
   async createTextureFolder(ns,relPath){if(!project)throw localizedError('main.error.noProject');return core.createTextureFolder(project,ns,relPath);},
-  async template(){const root=project,version=projectVersion;const file=await choose(t('main.dialog.pickClient'),false,[{name:t('main.dialog.clientFilter'),extensions:['jar']}]);if(!file)return null;return withTextureIdentity(root,version,async()=>{await core.template(root,file);await storeTemplate(root,version,file);return core.inspect(root);});},
-  async thumbnail(key){if(!key.startsWith('assets/')||!key.endsWith('.png'))throw localizedError('main.error.chooseTexture');return 'data:image/png;base64,'+(await core.readTexture(project,key)).toString('base64');},
+  async template(selection){
+    const root=project,version=projectVersion;
+    if(selection&&!sourceFiles.has(selection.ref?.sourceId))throw new Error('Archive selection required');
+    const file=selection?.ref.sourceId??await choose(t('main.dialog.pickClient'),false,[{name:t('main.dialog.clientFilter'),extensions:['jar']}]);
+    if(!file)return null;
+    return withTextureIdentity(root,version,async()=>{
+      const reader=await archiveSource(file,{root:selection?.root});
+      if(selection&&!sameSource(selection.ref,reader?.ref))throw new Error('Local archive revision changed');
+      if(reader?.reason==='select-root'){sourceFiles.add(reader.path);return sourceSummary(reader);}
+      await core.template(root,file,reader);
+      await storeTemplate(root,version,{path:reader.path,selectedRoot:reader.root});
+      return core.inspect(root);
+    });
+  },
+  async thumbnail(key){if(typeof key!=='string'||!/\.png$/i.test(key))throw localizedError('main.error.chooseTexture');return 'data:image/png;base64,'+(await core.readTexture(project,key)).toString('base64');},
   async reference(key){
     const root=project,version=projectVersion;
     if(!root||!version||typeof key!=='string'||!key.endsWith('.png'))return null;
-    const bytes=version===compatibleVersion?(await templateImage(root,version,key))?.bytes:await official.readClientAsset(version,key);
+    const configured=version===compatibleVersion||missingTemplateTab(await core.readResourceTabConfig(root,version)).officialRef;
+    const bytes=configured?(await templateImage(root,version,key))?.bytes:
+      await official.readClientAsset(await templateGameVersion(root,version),key);
     return bytes?'data:image/png;base64,'+bytes.toString('base64'):null;
   },
   'resource:operate':(ctx,op,key,target,rev)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{await core.operateResource(root,ctx.version,op,key,target,rev);return core.inspect(root);}),
+  'resource:graph-search':(ctx,request)=>queryResourceGraph(ctx,request,'search'),
+  'resource:graph-expand':(ctx,request)=>queryResourceGraph(ctx,request,'expand'),
   'resource:templateIndex':(ctx,tab)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
     if(!tab)return core.templateIndex(root,ctx.version,await templateSource(root,ctx.version));
-    const {ready,issues}=await readTemplateSources(root,ctx.version,tab.sourceIds);
-    const source=mixTemplateSources(ready);
-    return {...await core.templateIndex(root,ctx.version,source,tab.mode,true),available:ready.length>0,issues};
-  }),
-  'resource:templateSettings':(ctx,validate=true)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
     const settings=await resourceTabSettings(root,ctx.version);
-    const {issues}=validate?await readTemplateSources(root,ctx.version,['official',...settings.sources.map(source=>source.id)],settings):{issues:[]};
-    return {...settings,issues};
+    const configured=(settings.tabs??settings.defaults).find(item=>item.kind==='template'&&item.id===tab.id);
+    const {ready,issues,status,sources,source}=await readTemplateSources(root,ctx.version,tab.sourceIds,settings,configured);
+    return {...await core.templateIndex(root,ctx.version,source,tab.mode,true),available:ready.length>0,issues,status,sources};
+  }),
+  'resource:templateSettings':(ctx,validate=true,officialRef)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
+    const settings=await resourceTabSettings(root,ctx.version);
+    const {issues,status,sources:sourceDiagnostics}=validate?await readTemplateSources(root,ctx.version,['official',...settings.sources.map(source=>source.id)],settings,{officialRef}):{issues:[]};
+    return {...settings,issues,status,sourceDiagnostics};
   }),
   'resource:saveTabs':(ctx,tabs)=>withTextureIdentity(ctx?.root,ctx?.version,root=>core.saveResourceTabs(root,ctx.version,tabs)),
-  'resource:pickTemplateSource':(ctx,kind,id)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
+  'resource:pickTemplateSource':(ctx,kind,id,selectedRoot)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
     const settings=await resourceTabSettings(root,ctx.version);
     if(id&&!settings.sources.some(source=>source.id===id))throw localizedError('resource.templateInvalidConfig');
     if(!['directory','archive'].includes(kind))throw localizedError('resource.templateInvalidConfig');
-    const picked=await choose(t('resource.templateSettings'),kind==='directory',[{name:t('resource.templateArchive'),extensions:['zip','jar']}]);
+    const existing=settings.sources.find(source=>source.id===id);
+    if(selectedRoot!==undefined&&(typeof selectedRoot!=='string'||kind!=='archive'||!existing||existing.kind==='directory'||
+      !await resourceDirectories.permits(root,existing)))throw localizedError('resource.templateInvalidConfig');
+    const picked=selectedRoot!==undefined?existing.path:
+      await choose(t('resource.templateSettings'),kind==='directory',[{name:t('resource.templateArchive'),extensions:['zip','jar']}]);
     if(!picked)return null;
     const type=kind==='directory'?'directory':path.extname(picked).toLowerCase()==='.jar'?'jar':'zip';
     if(kind==='archive'&&!/\.(zip|jar)$/i.test(picked))throw localizedError('resource.templateInvalidConfig');
-    const source=type==='directory'?await directorySource(await assertExternalDirectory(root,picked)):await archiveSource(picked);
-    if(!source?.keys.length)throw localizedError('resource.error.templateEmpty');
+    const source=type==='directory'?await directorySource(await assertExternalDirectory(root,picked)):await archiveSource(picked,{root:selectedRoot});
+    if(!source?.keys.length&&source?.reason!=='select-root')throw localizedError('resource.error.templateEmpty');
     const grant=await resourceDirectories.grant(root,picked,type);
-    const record={id:id??settings.sources.find(item=>item.kind===type&&item.path===grant.path)?.id??grant.id,kind:type,name:source.name,path:grant.path};
+    const record={id:id??settings.sources.find(item=>item.kind===type&&item.path===grant.path)?.id??grant.id,kind:type,name:source.name,path:grant.path,
+      ...(type!=='directory'&&!source.reason?{selectedRoot:source.root}:{})};
+    if(selectedRoot!==undefined&&source.reason)return {...existing,reason:source.reason,roots:source.roots};
     await withTextureIdentity(ctx.root,ctx.version,()=>core.updateTemplateSources(root,ctx.version,{upsert:[record]}));
-    return record;
+    return source.reason?{...record,reason:source.reason,roots:source.roots}:record;
   }),
   'resource:removeTemplateSource':(ctx,id)=>withTextureIdentity(ctx?.root,ctx?.version,root=>core.updateTemplateSources(root,ctx.version,{remove:[id]})),
-  'resource:prepareOfficialTemplate':(ctx)=>withTextureIdentity(ctx?.root,ctx?.version,async()=>{
+  'resource:prepareOfficialTemplate':(ctx,ref)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
+    if(ref){
+      if(ref.sourceId==='mojang-java')await official.downloadSource(ref);
+      else if(ref.sourceId==='Mojang/bedrock-samples')await bedrock.download(ref);
+      else if(ref.sourceId!=='netease-configured')throw localizedError('resource.templateInvalidConfig');
+      const reader=await cachedOfficialArchive(ref);
+      if(!reader||reader.reason)throw localizedError('resource.error.templateUnavailable');
+      return;
+    }
     if(ctx.version===compatibleVersion)throw localizedError('project.compatibleImport');
-    await official.client(ctx.version);await official.prepareTemplateAssets(ctx.version);
+    const version=await templateGameVersion(root,ctx.version);
+    await official.client(version);await official.prepareTemplateAssets(version);
   }),
   'resource:pickDirectory':async(ctx)=>{
     await withTextureIdentity(ctx?.root,ctx?.version,()=>{});
@@ -624,7 +1464,7 @@ const actions={
     const read=await sourceReader(root,ctx.version,source),kind=resourceKind(key);
     const bytes=await read(key,kind==='text'?textLimit:kind==='binary'?0:mediaLimit);
     if(!bytes)throw localizedError('project.error.missingResource',{path:key});
-    return withTextureIdentity(ctx.root,ctx.version,()=>previewBytes(key,bytes));
+    return withTextureIdentity(ctx.root,ctx.version,()=>({...previewBytes(key,bytes),revision:read.revision?.(key)}));
   }),
   'resource:sourceThumbnails':(ctx,source,keys)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
     if(!Array.isArray(keys)||keys.length>24)throw localizedError('main.error.thumbnailLimit');
@@ -813,13 +1653,28 @@ const actions={
   },
   async deleteTexture(key){return textureOperation('delete',key);},
   async readTextureMeta(key){if(!project)return null;try{const file=await core.locateTexture(project,key);return await fs.readFile(file+'.mcmeta','utf8');}catch{return null;}},
-  async saveTextureMeta(key,metaText){if(!project)throw localizedError('main.error.noProject');const file=await core.locateTexture(project,key);if(metaText==null||!String(metaText).trim()){await fs.rm(file+'.mcmeta',{force:true});return true;}await fs.writeFile(file+'.mcmeta',String(metaText),'utf8');return true;},
+  async saveTextureMeta(key,metaText){if(!project)throw localizedError('main.error.noProject');return writeTextureMeta(project,key,metaText==null?null:String(metaText));},
   finishClose(approved){
     if(!closeRequested||!closeListenerReady)return;
     closeRequested=false;
     if(approved===true){allowClose=true;window?.close();}
   },
-  async export(){const view=await core.inspect(project);const outDir=view.legacy?'':await core.resolveDir(project,'output');const saved=await dialog.showSaveDialog(window,{title:t('project.exportAction'),defaultPath:view.legacy?path.basename(project)+'.zip':path.join(project,outDir,path.basename(project)+'-'+view.version+'.zip'),filters:[{name:t('main.dialog.packFilter'),extensions:['zip']}]});return saved.canceled?null:core.exportZip(project,saved.filePath);},
+  async export(ids){
+    const root=project,view=await core.inspect(root);
+    const selected=ids===undefined?[view.version]:[...new Set(ids)];
+    if(!selected.length||selected.some(id=>!view.versionIds.includes(id)))throw localizedError('project.error.unownedVersion');
+    const outDir=view.legacy?'':await core.resolveDir(root,'output');
+    const paths=[];
+    for(const id of selected){
+      const ref=view.variantRefs?.find(variant=>variant.variantId===id);
+      const extension=ref?.edition==='bedrock'?'mcpack':'zip';
+      const name=`${path.basename(root)}${view.legacy?'':`-${id}`}.${extension}`;
+      const saved=await dialog.showSaveDialog(window,{title:t('project.exportAction'),
+        defaultPath:view.legacy?name:path.join(root,outDir,name),filters:[{name:t('main.dialog.packFilter'),extensions:[extension]}]});
+      if(!saved.canceled)paths.push(await core.exportZip(root,saved.filePath,id));
+    }
+    return ids===undefined?paths[0]??null:paths;
+  },
   copy(displayed){clipboard.writeText(String(displayed));},
   readClipboardPng(){const image=clipboard.readImage();return image.isEmpty()?null:image.toDataURL();},
   writeClipboardPng(dataUrl){
@@ -849,6 +1704,111 @@ ipcMain.on('business-confirm-result',(event,result)=>{
 ipcMain.handle('workbench',async(event,action,...args)=>{
   if(event.senderFrame!==window?.webContents.mainFrame||!Object.hasOwn(actions,action))throw localizedError('main.error.invalidAction');
   try{return {ok:true,value:await actions[action](...args)};}catch(error){const failure=error.diagnostic||{step:action,path:project||location||'',code:error.code||"VALIDATION",message:error.message};lastError=t('main.diagnostic',{time:new Date().toISOString(),step:failure.step,path:failure.path,code:failure.code,message:failure.message});return {ok:false,error:lastError,message:failure.message,code:failure.code,messageKey:error.messageKey,vars:error.vars};}
+});
+let modelService;
+const modelAuthorization=require('./models/model-project.cjs').createModelIpcAuthorization((root,version)=>
+  withTextureIdentity(root,version,()=>{}));
+let cemProvider;
+function getCemProvider(){
+  return cemProvider??=require('./models/cem-provider.cjs').createCemProvider(path.join(app.getPath('userData'),'cem-templates'));
+}
+function getModelService(){
+  return modelService??=require('./models/index.cjs').createModelService({
+    userData:app.getPath('userData'),
+    applyProjectNotesChange,
+    readArchiveSource:async(ref,root)=>{
+      if(['netease-configured','Mojang/bedrock-samples','mojang-java'].includes(ref?.sourceId))return cachedOfficialArchive(ref,root);
+      if(ref?.sourceId==='cem-template-loader'&&ref.edition==='java'&&ref.distribution==='cem')return getCemProvider().reader(ref);
+      if(!sourceFiles.has(ref?.sourceId))return null;
+      const reader=await archiveSource(ref.sourceId,{edition:ref.edition,gameVersion:ref.gameVersion,root});
+      return !reader.reason&&sameSource(ref,reader.ref)?reader:null;
+    },
+    readCreator:(root,version)=>withTextureIdentity(root,version,identity=>core.readCreator(identity,version)),
+    readPresetTexture:async(key,presetId)=>{
+      const root=project,version=projectVersion;
+      const keys=[key];
+      if(presetId==='player_wide'&&key.endsWith('/steve.png'))keys.push('assets/minecraft/textures/entity/steve.png');
+      if(presetId==='player_slim'&&key.endsWith('/alex.png'))keys.push('assets/minecraft/textures/entity/alex.png');
+      const readArchive=async archive=>{
+        for(const candidate of keys){
+          const bytes=await archive?.read(candidate,mediaLimit);
+          if(bytes)return bytes;
+        }
+        return null;
+      };
+      if(root&&version){
+        for(const candidate of keys){
+          try{
+            const file=await core.locateResource(root,version,candidate);
+            if((await fs.stat(file)).size<=mediaLimit)return await fs.readFile(file);
+          }catch(error){
+            if(error.messageKey!=='project.error.missingResource'&&error.code!=='ENOENT')throw error;
+          }
+        }
+        const local=await readArchive(await localTemplateArchive(root,version));
+        if(local)return local;
+      }
+      const {local}=await official.status();
+      const cached=local.filter(item=>item.status==='verified').map(item=>item.id)
+        .sort((left,right)=>right.localeCompare(left,undefined,{numeric:true}));
+      for(const id of new Set([...(cached.includes(version)?[version]:[]),...cached])){
+        const archive=await archiveSource(path.join(cachePath(app.getPath('userData')),id+'.jar'));
+        const bytes=await readArchive(archive);
+        if(bytes)return bytes;
+      }
+      return null;
+    },
+    readPack:(root,version,key,source,primary)=>withTextureIdentity(root,version,async identity=>{
+      const limit=/\.bbmodel$/i.test(key)?importLimit:/\.png$/i.test(key)?mediaLimit:textLimit;
+      if(source&&source!=='pack'&&source!=='project'){
+        const read=await sourceReader(identity,version,modelResourceSource(source));
+        const selected=await read(key,limit,true);
+        if(primary||selected||source.startsWith('bedrock:'))return selected;
+      }
+      try{
+        const file=await core.locateResource(identity,version,key);
+        if((await fs.stat(file)).size>limit)return null;
+        return fs.readFile(file);
+      }catch(error){
+        if(error.messageKey!=='project.error.missingResource'&&error.code!=='ENOENT')throw error;
+      }
+      const template=await templateSource(identity,version);
+      return template&&templateKey(key)?template.read(key,limit):null;
+    }),
+    readPackNotesIdentity:(root,version,key,source)=>withTextureIdentity(root,version,async(identity,manifest)=>{
+      const read=source&&source!=='pack'&&source!=='project'?
+        await sourceReader(identity,version,modelResourceSource(source)):null;
+      return {projectId:manifest.projectId,sourceRevision:read?.revision?.(key)??'workspace'};
+    }),
+    writePackBatch:(root,version,batch,finish)=>withTextureIdentity(root,version,identity=>core.writeCreatorModelBatch(identity,version,batch,finish)),
+    pickDirectory:async()=>{
+      const result=await dialog.showOpenDialog(window,{properties:['openDirectory']});
+      return result.canceled?null:modelAuthorization.grant(result.filePaths[0],true);
+    },
+    pickFile:async kind=>{
+      const result=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[
+        kind==='png'?{name:'PNG',extensions:['png']}:{name:'JSON / Blockbench / OptiFine',extensions:['json','bbmodel','jem','jpm']},
+      ]});
+      return result.canceled?null:kind==='model'?modelAuthorization.grant(result.filePaths[0],false):result.filePaths[0];
+    },
+    pickSave:async(mode,format,name)=>{
+      if(mode==='project'){
+        const result=await dialog.showOpenDialog(window,{properties:['openDirectory','createDirectory']});
+        return result.canceled?null:modelAuthorization.grant(result.filePaths[0],true);
+      }
+      const suffix=format==='java'?'.json':format==='bbmodel'?'.bbmodel':'.geo.json';
+      const result=await dialog.showSaveDialog(window,{defaultPath:`${path.basename(name)}${suffix}`,filters:[
+        format==='bbmodel'?{name:'Blockbench',extensions:['bbmodel']}:{name:'JSON',extensions:['json']},
+      ]});
+      return result.canceled?null:result.filePath;
+    },
+  });
+}
+ipcMain.handle('workbench:models',(event,action,request)=>{
+  if(!window||window.isDestroyed()||!event.senderFrame||event.senderFrame!==window.webContents.mainFrame){
+    return {ok:false,code:'invalidAction',messageKey:'model.error.invalidAction'};
+  }
+  return modelAuthorization.invoke(getModelService(),action,request);
 });
 ipcMain.handle('local-texture-drop',async(event,file)=>{
   if(event.senderFrame!==window?.webContents.mainFrame)throw localizedError('main.error.invalidAction');

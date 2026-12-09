@@ -14,6 +14,10 @@ const profiles = Object.freeze(Object.fromEntries(releaseGroups.flatMap(([format
   versions.split(' ').map(version => [version, Array.isArray(format) ? Object.freeze([...format]) : format])
 )));
 function resolveVersionFormat(versionId) {
+  if(versionId&&typeof versionId==='object'){
+    if(versionId.edition!=='java')return undefined;
+    versionId=versionId.targetGameVersion;
+  }
   return typeof versionId==='string'&&Object.hasOwn(profiles,versionId)?profiles[versionId]:undefined;
 }
 function overlayDirectory(value){
@@ -87,5 +91,26 @@ function listVersionProfiles() {
   return {versions:Object.entries(profiles).map(([id,format]) => ({id,format,features:versionFeatures(id)})),
     categories:STANDARD_ASSET_CATEGORIES};
 }
+function javaRuleContributions() {
+  const history = [{
+    id: 'java-language-format', from: '1.12.2', to: '1.13',
+    resourceKey: 'assets/minecraft/lang/en_us.json', changeKind: 'rename',
+    before: 'assets/minecraft/lang/en_us.lang', after: 'assets/minecraft/lang/en_us.json',
+    evidence: 'https://minecraft.wiki/w/Java_Edition_1.13/Resource_pack_changes'
+  }, {
+    id: 'java-equipment-directory', from: '1.21.3', to: '1.21.4',
+    resourceKey: 'assets/minecraft/equipment', changeKind: 'move',
+    before: `assets/minecraft/${versionFeatures('1.21.3').equipmentDir}`,
+    after: `assets/minecraft/${versionFeatures('1.21.4').equipmentDir}`,
+    evidence: 'https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-4'
+  }];
+  const conversion = Object.entries(profiles).map(([version, format]) => ({
+    id: `java-version-profile-${version}`, kind: 'conversion',
+    scope: {edition: 'java', targetGameVersion: version}, priority: 0, entryNodeId: 'profile',
+    nodes: [{id: 'profile', op: 'return', params: {value: {format, features: versionFeatures(version)}}}],
+    edges: [], layout: {}
+  }));
+  return {history, conversion, search: []};
+}
 module.exports = {profiles,resolveVersionFormat,normalizeFormatTuple,compareFormat,versionFeatures,overlayDirectory,
-  STANDARD_ASSET_CATEGORIES,classifyResourceIcon,parseLangFile,serializeLangFile,listVersionProfiles};
+  STANDARD_ASSET_CATEGORIES,classifyResourceIcon,parseLangFile,serializeLangFile,listVersionProfiles,javaRuleContributions};
