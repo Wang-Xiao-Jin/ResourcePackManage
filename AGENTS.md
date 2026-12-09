@@ -15,3 +15,8 @@
 - `npm --prefix desktop run portable`
 - `npm --prefix desktop run installer`
 - `npm --prefix desktop run sync:run`
+
+## 工作台体验与规范参考
+- 工作台体验优化应在后台主动试用并反复测试修改，只把确实无法自行决定的问题留到最后汇报。
+- 资源包规范参考中文 Minecraft Wiki《资源包》页面，版本差异同时对照 Minecraft 官方更新说明。
+- 原版文本格式化参考中文 Minecraft Wiki《格式化代码》页面。
