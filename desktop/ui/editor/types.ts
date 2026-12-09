@@ -3,7 +3,8 @@ interface PixelEditorOptions{
   displayName?:string;
   localPath?:string;
   localIdentity?:string;
-  initialDocument?:{doc:EditorCore.TimelineDoc;palette?:{rgba:number[];name?:string}[]};
+  initialDocument?:TextureProjectSnapshot;
+  nativeTextureProject?:boolean;
   mode?:'auto'|'project'|'raw';
   project?:{
     root:string;version:string;exists:boolean;snapshot?:TextureProjectSnapshot;fingerprint?:TextureFingerprint;
@@ -24,12 +25,17 @@ interface PixelEditorOptions{
   onClose?:()=>void;
 }
 interface TextureFingerprint{png:string|null;mcmeta:string|null;}
-interface TextureProjectSnapshot{doc:EditorCore.TimelineDoc;palette?:{rgba:number[];name?:string}[];exportSettings?:{version:number;handler:string;options:Record<string,unknown>};}
+type TextureProjectTarget={layerId?:string;frameId?:string;uvRect?:EditorCore.Rect};
+type TextureProjectRecord={id:string;[key:string]:unknown};
+type TextureTemplateSource={sourceKey:string;resourceKey?:string;sourceRevision?:string;scale:number;sampling:'nearest'|'bilinear'};
+type TextureProjectMetadata={notes:TextureProjectRecord[];markers:TextureProjectRecord[];template?:TextureTemplateSource};
+interface TextureProjectSnapshot{doc:EditorCore.TimelineDoc;palette?:{rgba:number[];name?:string}[];exportSettings?:{version:number;handler:string;options:Record<string,unknown>};metadata?:TextureProjectMetadata;}
 interface PaletteDef{id:string;name:string;colors:string[];}
 namespace EditorCore{
   export type DocumentSource='project'|'local'|'untitled';
   export type BlendMode='normal'|'multiply'|'screen'|'overlay'|'soft-light'|'darken'|'lighten'|'difference';
-  export type LayerDef={id:string;name:string;parentId:string|null;kind:'layer'|'group'|'reference';visible:boolean;locked:boolean;collapsed?:boolean;opacity:number;blend:BlendMode};
+  export type ParallelLayerBinding={sourceKey:string;displayName:string;onSave?:(key:string,dataUrl:string)=>Promise<void>};
+  export type LayerDef={id:string;name:string;parentId:string|null;kind:'layer'|'group'|'reference';visible:boolean;locked:boolean;collapsed?:boolean;opacity:number;blend:BlendMode;bounds?:Rect;clipChildren?:boolean;parallelTarget?:ParallelLayerBinding};
   export type FrameDef={id:string;durationMs:number};
   export type PixelBuffer={id:string;width:number;height:number;rgba:Uint8ClampedArray<ArrayBuffer>};
   export type CelDef={layerId:string;frameId:string;bufferId:string;x:number;y:number;opacity:number};

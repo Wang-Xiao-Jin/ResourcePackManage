@@ -81,6 +81,7 @@ interface Window {
   }
 
   function enhance(select: HTMLSelectElement) {
+    if (select.multiple) return;
     if (instances.has(select)) {
       instances.get(select)!.sync();
       return;

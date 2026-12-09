@@ -1,5 +1,55 @@
 namespace EditorCore.Timeline{
   function timelineErrorText(key:string){return typeof window==='undefined'?key:window.i18n.t(key);}
+  export const maxCanvasSide=4096;
+  export const maxNewCanvasPixels=3000*3000;
+  const maxFrames=4096;
+  export const maxPixelBytes=128*1024*1024;
+  export const pixelBytes=(doc:Pick<TimelineDoc,'buffers'>)=>doc.buffers.reduce((total,buffer)=>total+buffer.rgba.byteLength,0);
+  export function checkCanvas(width:number,height:number){
+    if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||
+      width>maxCanvasSide||height>maxCanvasSide)
+      throw new Error(timelineErrorText('textureProject.error.canvasLimit'));
+  }
+  export function checkNewCanvas(width:number,height:number){
+    checkCanvas(width,height);
+    if(width*height>maxNewCanvasPixels)throw new Error(timelineErrorText('textureProject.error.canvasLimit'));
+  }
+  export function checkPixelGrowth(doc:Pick<TimelineDoc,'buffers'>,extra:number){
+    if(extra>0&&pixelBytes(doc)+extra>maxPixelBytes)
+      throw new Error(timelineErrorText('textureProject.error.decompressionLimit'));
+  }
+  export function resample(source:Uint8ClampedArray<ArrayBuffer>,sourceWidth:number,sourceHeight:number,width:number,height:number,sampling:'nearest'|'bilinear'){
+    checkCanvas(width,height);
+    if(sourceWidth===width&&sourceHeight===height)return source;
+    const pixels=new Uint8ClampedArray(width*height*4);
+    const horizontal=sourceWidth/width,vertical=sourceHeight/height;
+    for(let row=0;row<height;row++)for(let column=0;column<width;column++){
+      const target=(row*width+column)*4;
+      if(sampling==='nearest'){
+        const offset=(Math.floor((row+0.5)*sourceHeight/height)*sourceWidth+Math.floor((column+0.5)*sourceWidth/width))*4;
+        for(let channel=0;channel<4;channel++)pixels[target+channel]=source[offset+channel];
+        continue;
+      }
+      const sourceX=Math.max(0,Math.min(sourceWidth-1,(column+0.5)*horizontal-0.5));
+      const sourceY=Math.max(0,Math.min(sourceHeight-1,(row+0.5)*vertical-0.5));
+      const left=Math.floor(sourceX),top=Math.floor(sourceY);
+      const right=Math.min(left+1,sourceWidth-1),bottom=Math.min(top+1,sourceHeight-1);
+      const fractionX=sourceX-left,fractionY=sourceY-top;
+      const upperLeft=(top*sourceWidth+left)*4,upperRight=(top*sourceWidth+right)*4;
+      const lowerLeft=(bottom*sourceWidth+left)*4,lowerRight=(bottom*sourceWidth+right)*4;
+      const weightUL=(1-fractionX)*(1-fractionY)*source[upperLeft+3];
+      const weightUR=fractionX*(1-fractionY)*source[upperRight+3];
+      const weightLL=(1-fractionX)*fractionY*source[lowerLeft+3];
+      const weightLR=fractionX*fractionY*source[lowerRight+3];
+      const alpha=weightUL+weightUR+weightLL+weightLR;
+      pixels[target+3]=alpha;
+      if(alpha>0)for(let channel=0;channel<3;channel++){
+        pixels[target+channel]=(weightUL*source[upperLeft+channel]+weightUR*source[upperRight+channel]+
+          weightLL*source[lowerLeft+channel]+weightLR*source[lowerRight+channel])/alpha;
+      }
+    }
+    return pixels;
+  }
   export function findCel(doc:SpriteDocument,layerId:string,frameId:string){return doc.cels.find(cel=>cel.layerId===layerId&&cel.frameId===frameId);}
   export const getCel=findCel;
   function prune(doc:SpriteDocument){const used=new Set(doc.cels.map(cel=>cel.bufferId));doc.buffers=doc.buffers.filter(buffer=>used.has(buffer.id));}
@@ -14,14 +64,17 @@ namespace EditorCore.Timeline{
     doc.cels=doc.cels.filter(cel=>cel.layerId!==layerId||cel.frameId!==frameId);prune(doc);
   }
   export const clearCel=deleteCel;
-  export function createCel(doc:SpriteDocument,layerId:string,frameId:string,bufferId:string){
+  export function createCel(doc:SpriteDocument,layerId:string,frameId:string,bufferId:string,restore=false){
     if(findCel(doc,layerId,frameId)||doc.buffers.some(buffer=>buffer.id===bufferId)||!isCell(doc,layerId,frameId))throw new Error(timelineErrorText('editor.timeline.invalidCelOrDuplicateBuffer'));
-    const {width,height}=doc;doc.buffers.push({id:bufferId,width,height,rgba:new Uint8ClampedArray(width*height*4)});
+    const {width,height}=doc;
+    if(!restore){checkCanvas(width,height);checkPixelGrowth(doc,width*height*4);}
+    doc.buffers.push({id:bufferId,width,height,rgba:new Uint8ClampedArray(width*height*4)});
     const cel={layerId,frameId,bufferId,x:0,y:0,opacity:1};doc.cels.push(cel);return cel;
   }
   export function unlinkCel(doc:SpriteDocument,cel:Cel,id:string){
     const buffer=doc.buffers.find(item=>item.id===cel.bufferId);
     if(!doc.cels.includes(cel)||!buffer||doc.buffers.some(item=>item.id===id))throw new Error(timelineErrorText('editor.timeline.invalidBuffer'));
+    if(doc.cels.some(item=>item!==cel&&item.bufferId===buffer.id))checkPixelGrowth(doc,buffer.rgba.byteLength);
     doc.buffers.push({...buffer,id,rgba:buffer.rgba.slice()});cel.bufferId=id;prune(doc);
   }
   export function linkCel(doc:TimelineDoc,source:CelDef,frameId:string,layerId=source.layerId){
@@ -35,10 +88,15 @@ namespace EditorCore.Timeline{
     if(newBufferId===undefined)return setCel(doc,{...source,frameId});
     const buffer=doc.buffers.find(item=>item.id===source.bufferId);
     if(!buffer||doc.buffers.some(item=>item.id===newBufferId))throw new Error(timelineErrorText('editor.timeline.invalidBuffer'));
+    const replaced=findCel(doc,source.layerId,frameId);
+    const released=replaced&&!doc.cels.some(cel=>cel!==replaced&&cel.bufferId===replaced.bufferId)
+      ?doc.buffers.find(item=>item.id===replaced.bufferId)?.rgba.byteLength??0:0;
+    checkPixelGrowth(doc,buffer.rgba.byteLength-released);
     doc.buffers.push({...buffer,id:newBufferId,rgba:buffer.rgba.slice()});
     return setCel(doc,{...source,frameId,bufferId:newBufferId});
   }
   export function addFrame(doc:TimelineDoc,frame:FrameDef,index=doc.frames.length){
+    if(doc.frames.length>=maxFrames)throw new Error(timelineErrorText('textureProject.error.frameLimit'));
     if(!Number.isFinite(frame.durationMs)||frame.durationMs<=0||doc.frames.some(item=>item.id===frame.id)||!Number.isInteger(index)||index<0||index>doc.frames.length)throw new Error(timelineErrorText('editor.timeline.invalidFrameOrIndex'));
     const result={...frame};doc.frames.splice(index,0,result);
     for(const tag of doc.tags){if(tag.fromFrameIndex>=index)tag.fromFrameIndex++;if(tag.toFrameIndex>=index)tag.toFrameIndex++;}
@@ -53,16 +111,22 @@ namespace EditorCore.Timeline{
   }
   export function duplicateFrame(doc:TimelineDoc,sourceId:string,frameId:string,linked=false){
     const index=doc.frames.findIndex(frame=>frame.id===sourceId);if(index<0)throw new Error(timelineErrorText('editor.timeline.invalidSourceFrame'));
+    if(doc.frames.length>=maxFrames)throw new Error(timelineErrorText('textureProject.error.frameLimit'));
+    if(!linked){
+      const ids=new Set(doc.cels.filter(cel=>cel.frameId===sourceId).map(cel=>cel.bufferId));
+      checkPixelGrowth(doc,doc.buffers.reduce((total,buffer)=>total+(ids.has(buffer.id)?buffer.rgba.byteLength:0),0));
+    }
     const frame=addFrame(doc,{...doc.frames[index],id:frameId},index+1);
     const buffers=new Map<string,string>(),existing=new Map(doc.buffers.map(buffer=>[buffer.id,buffer]));
+    let serial=0;
     for(const cel of doc.cels.filter(item=>item.frameId===sourceId)){
       let bufferId=cel.bufferId;
       if(!linked){
         const previous=buffers.get(bufferId);
         if(previous!==undefined)bufferId=previous;
         else{
-          const buffer=existing.get(bufferId)!;let id=`${frameId}:${bufferId}`;
-          while(existing.has(id))id+=':';
+          const buffer=existing.get(bufferId)!;let id:string;
+          do{id=`buffer-copy-${++serial}`;}while(existing.has(id));
           const copy={...buffer,id,rgba:buffer.rgba.slice()};existing.set(id,copy);doc.buffers.push(copy);buffers.set(bufferId,id);bufferId=id;
         }
       }
@@ -72,12 +136,16 @@ namespace EditorCore.Timeline{
   }
   function getLayer(doc:TimelineDoc,id:string){const layer=doc.layers.find(item=>item.id===id);if(!layer)throw new Error(timelineErrorText('editor.timeline.missingLayer'));return layer;}
   export function addLayer(doc:TimelineDoc,layer:LayerDef){
-    if(doc.layers.some(item=>item.id===layer.id)||layer.parentId!==null&&getLayer(doc,layer.parentId).kind!=='group')throw new Error(timelineErrorText('editor.timeline.invalidLayerOrParent'));
+    if(doc.layers.some(item=>item.id===layer.id))throw new Error(timelineErrorText('editor.timeline.invalidLayerOrParent'));
+    if(layer.parentId!==null){
+      const parent=getLayer(doc,layer.parentId);
+      if(parent.kind==='reference')throw new Error(timelineErrorText('editor.timeline.invalidLayerOrParent'));
+    }
     const result={...layer};doc.layers.push(result);return result;
   }
   export function moveLayer(doc:TimelineDoc,layerId:string,parentId:string|null,siblingIndex?:number){
     const layer=getLayer(doc,layerId);
-    if(parentId!==null&&getLayer(doc,parentId).kind!=='group')throw new Error(timelineErrorText('editor.timeline.invalidParentGroup'));
+    if(parentId!==null&&getLayer(doc,parentId).kind==='reference')throw new Error(timelineErrorText('editor.timeline.invalidParentGroup'));
     const visited=new Set([layerId]);
     for(let ancestor=parentId;ancestor!==null;ancestor=getLayer(doc,ancestor).parentId){
       if(visited.has(ancestor))throw new Error(timelineErrorText('editor.timeline.cyclicGroup'));visited.add(ancestor);
@@ -86,6 +154,53 @@ namespace EditorCore.Timeline{
     if(!Number.isInteger(position)||position<0||position>siblings.length)throw new Error(timelineErrorText('editor.timeline.invalidLayerIndex'));
     const index=position<siblings.length?remaining.indexOf(siblings[position]):siblings.length?remaining.indexOf(siblings[position-1])+1:remaining.length;
     layer.parentId=parentId;remaining.splice(index,0,layer);doc.layers=remaining;
+  }
+  export function descendantLayerIds(doc:TimelineDoc,layerId:string):string[]{
+    const children=new Map<string,string[]>();
+    for(const item of doc.layers){
+      if(item.parentId===null)continue;
+      const list=children.get(item.parentId)??[];
+      list.push(item.id);
+      children.set(item.parentId,list);
+    }
+    const out:string[]=[];
+    const queue=[layerId];
+    const seen=new Set([layerId]);
+    while(queue.length){
+      const id=queue.shift()!;
+      for(const child of children.get(id)??[]){
+        if(seen.has(child))continue;
+        seen.add(child);
+        out.push(child);
+        queue.push(child);
+      }
+    }
+    return out;
+  }
+  export function translateLayerSubtree(doc:TimelineDoc,layerId:string,dx:number,dy:number,frameId?:string){
+    if(!dx&&!dy)return;
+    const ids=new Set([layerId,...descendantLayerIds(doc,layerId)]);
+    for(const item of doc.layers){
+      if(ids.has(item.id)&&item.bounds){
+        item.bounds={...item.bounds,x:item.bounds.x+dx,y:item.bounds.y+dy};
+      }
+    }
+    for(const cel of doc.cels){
+      if(!ids.has(cel.layerId))continue;
+      if(frameId&&cel.frameId!==frameId)continue;
+      cel.x+=dx;
+      cel.y+=dy;
+    }
+  }
+  export function setLayerBounds(doc:TimelineDoc,layerId:string,bounds:Rect|undefined,clipChildren?:boolean){
+    const layer=getLayer(doc,layerId);
+    if(bounds){
+      layer.bounds={x:Math.round(bounds.x),y:Math.round(bounds.y),w:Math.max(1,Math.round(bounds.w)),h:Math.max(1,Math.round(bounds.h))};
+      layer.clipChildren=clipChildren??layer.clipChildren??true;
+    }else{
+      delete layer.bounds;
+      delete layer.clipChildren;
+    }
   }
   export function removeLayer(doc:TimelineDoc,layerId:string){
     if(!doc.layers.some(layer=>layer.id===layerId))return false;
@@ -128,7 +243,10 @@ namespace EditorCore.Timeline{
   }
   export type HistoryEntry=TimelineHistoryEntry;
   type RestoreHistory=(kind:HistoryEntry['kind'],selection:Selection|undefined,floating?:FloatingSelection|null,cell?:CellIdentity)=>void;
-  export function snapshot(doc:TimelineDoc):TimelineDoc{return structuredClone(doc);}
+  export function snapshot(doc:TimelineDoc,copyPixels=true):TimelineDoc{
+    if(copyPixels)return structuredClone(doc);
+    return {...structuredClone({...doc,buffers:[]}),buffers:doc.buffers.map(buffer=>({...buffer}))};
+  }
   export function canvasGeometry(doc:TimelineDoc):CanvasGeometry{
     return {width:doc.width,height:doc.height,positions:doc.cels.map(({x,y})=>({x,y}))};
   }
@@ -162,14 +280,28 @@ namespace EditorCore.Timeline{
     const frameIndex=doc.frames.findIndex(frame=>frame.id===cell.frameId);
     return frameIndex>=0&&doc.layers.some(layer=>layer.id===cell.layerId)?{layerId:cell.layerId,frameIndex}:null;
   }
+  let strokeSerial=0;
   export class History{
-    private entries:{entry:HistoryEntry;bytes:number}[]=[];
+    private entries:{entry:HistoryEntry;bytes:number;strokeToken?:string}[]=[];
+    private evictedTokens=new Set<string>();
     private cursor=0;
     constructor(private readonly maxBytes=64*1024*1024){}
     get canUndo(){return this.cursor>0;}
     get canRedo(){return this.cursor<this.entries.length;}
-    push(entry:HistoryEntry){
-      entry=structuredClone(entry);
+    isTokenActive(token:string){return this.tokenState(token,'undo')!=='absent';}
+    clear(){
+      this.entries=[];
+      this.cursor=0;
+      this.evictedTokens.clear();
+    }
+    tokenState(token:string,direction:'undo'|'redo'){
+      if(direction==='undo'&&this.evictedTokens.has(token))return 'evicted';
+      const index=this.entries.findIndex(record=>record.strokeToken===token);
+      const undo=direction==='undo';
+      if(index<0||(undo?index>=this.cursor:index<this.cursor))return 'absent';
+      return index===this.cursor-Number(undo)?'next':'later';
+    }
+    push(entry:HistoryEntry,trackStroke=false){
       const selection=entry.kind==='selection'?entry:entry.selection;
       const maskBytes=(selection?.before?.mask.byteLength??0)+(selection?.after?.mask.byteLength??0);
       let bytes=maskBytes;
@@ -177,11 +309,24 @@ namespace EditorCore.Timeline{
       if(entry.kind==='newCel')bytes+=entry.after.byteLength;
       if(entry.kind==='canvas')bytes+=(entry.before.positions.length+entry.after.positions.length+2)*16;
       if(entry.kind==='floating')bytes+=entry.before.pixels.byteLength+entry.before.mask.byteLength;
-      if(entry.kind==='structure')for(const state of [entry.before,entry.after])
-        bytes+=state.buffers.reduce((total,buffer)=>total+buffer.rgba.byteLength,0)+JSON.stringify({...state,buffers:[]}).length*2;
-      this.entries.splice(this.cursor);this.entries.push({entry,bytes});
-      while(this.entries.length>40||this.entries.reduce((sum,item)=>sum+item.bytes,0)>this.maxBytes)this.entries.shift();
+      if(entry.kind==='structure'){
+        const pixels=new Set<Uint8ClampedArray>();
+        for(const state of [entry.before,entry.after]){
+          for(const buffer of state.buffers)pixels.add(buffer.rgba);
+          bytes+=JSON.stringify({...state,buffers:[]}).length*2;
+        }
+        for(const rgba of pixels)bytes+=rgba.byteLength;
+      }
+      const strokeToken=trackStroke?String(++strokeSerial):undefined;
+      this.entries.splice(this.cursor);
+      while(this.entries.length&&(this.entries.length>=40||bytes+this.entries.reduce((sum,item)=>sum+item.bytes,0)>this.maxBytes)){
+        const evicted=this.entries.shift()?.strokeToken;
+        if(evicted)this.evictedTokens.add(evicted);
+      }
+      if(bytes<=this.maxBytes)this.entries.push({entry:structuredClone(entry),bytes,strokeToken});
+      else if(strokeToken)this.evictedTokens.add(strokeToken);
       this.cursor=this.entries.length;
+      return strokeToken??null;
     }
     undo(doc:SpriteDocument,restore?:RestoreHistory){return this.step(doc,'before',restore);}
     redo(doc:SpriteDocument,restore?:RestoreHistory){return this.step(doc,'after',restore);}
@@ -207,7 +352,7 @@ namespace EditorCore.Timeline{
       if(entry.kind==='newCel'){
         const {layerId,frameId,bufferId}=entry.cel;
         if(side==='before'){deleteCel(doc,layerId,frameId);return;}
-        Object.assign(createCel(doc,layerId,frameId,bufferId),entry.cel);
+        Object.assign(createCel(doc,layerId,frameId,bufferId,true),entry.cel);
       }
       const bufferId=entry.kind==='newCel'?entry.cel.bufferId:entry.bufferId;
       const buffer=doc.buffers.find(item=>item.id===bufferId);if(!buffer)throw new Error(timelineErrorText('editor.timeline.missingHistoryBuffer'));

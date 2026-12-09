@@ -29,8 +29,12 @@ namespace EditorCore{
       default:return source;
     }
   }
-  function compositePixels(output:Uint8ClampedArray,width:number,height:number,source:Uint8ClampedArray,sourceWidth:number,sourceHeight:number,x:number,y:number,opacity:number,mode:BlendMode){
-    for(let row=Math.max(0,-y);row<Math.min(sourceHeight,height-y);row++)for(let col=Math.max(0,-x);col<Math.min(sourceWidth,width-x);col++){
+  function compositePixels(output:Uint8ClampedArray,width:number,height:number,source:Uint8ClampedArray,sourceWidth:number,sourceHeight:number,x:number,y:number,opacity:number,mode:BlendMode,clip?:Rect){
+    const minRow=Math.max(0,-y,clip?clip.y-y:0);
+    const maxRow=Math.min(sourceHeight,height-y,clip?clip.y+clip.h-y:sourceHeight);
+    const minCol=Math.max(0,-x,clip?clip.x-x:0);
+    const maxCol=Math.min(sourceWidth,width-x,clip?clip.x+clip.w-x:sourceWidth);
+    for(let row=minRow;row<maxRow;row++)for(let col=minCol;col<maxCol;col++){
       const from=(row*sourceWidth+col)*4,to=((row+y)*width+col+x)*4;
       const alpha=source[from+3]/255*opacity;if(!alpha)continue;
       const backdrop=output[to+3]/255,combined=alpha+backdrop*(1-alpha);
@@ -41,27 +45,68 @@ namespace EditorCore{
       output[to+3]=combined*255;
     }
   }
+  function intersectRect(a:Rect,b:Rect):Rect|null{
+    const x=Math.max(a.x,b.x),y=Math.max(a.y,b.y);
+    const r=Math.min(a.x+a.w,b.x+b.w),bot=Math.min(a.y+a.h,b.y+b.h);
+    return r>x&&bot>y?{x,y,w:r-x,h:bot-y}:null;
+  }
   export function composeFrame(doc:TimelineDoc,frameId:string,purpose:'edit'|'export',region:Rect={x:0,y:0,w:doc.width,h:doc.height},override?:{layerId:string;rgba:Uint8ClampedArray},workspace?:Map<string|null,Uint8ClampedArray<ArrayBuffer>>){
     const {w:width,h:height}=region,children=new Map<string|null,LayerDef[]>(),buffers=new Map(doc.buffers.map(buffer=>[buffer.id,buffer]));
     const cels=new Map(doc.cels.filter(cel=>cel.frameId===frameId).map(cel=>[cel.layerId,cel]));
     for(const layer of doc.layers){const siblings=children.get(layer.parentId)??[];siblings.push(layer);children.set(layer.parentId,siblings);}
-    const render=(parent:string|null,ancestors:Set<string>)=>{
+    const render=(parent:string|null,ancestors:Set<string>,region:Rect,clip?:Rect,workspace?:Map<string|null,Uint8ClampedArray<ArrayBuffer>>):Uint8ClampedArray<ArrayBuffer>=>{
+      const {w:width,h:height}=region;
       let output=workspace?.get(parent);
       if(output?.length===width*height*4)output.fill(0);
       else{output=new Uint8ClampedArray(width*height*4);workspace?.set(parent,output);}
       for(const layer of children.get(parent)??[]){
         if(!layer.visible||layer.opacity<=0||ancestors.has(layer.id)||(purpose==='export'&&layer.kind==='reference'))continue;
+        let layerClip=clip;
+        if(layer.bounds&&layer.clipChildren!==false){
+          const localBounds:Rect={x:layer.bounds.x-region.x,y:layer.bounds.y-region.y,w:layer.bounds.w,h:layer.bounds.h};
+          layerClip=clip?intersectRect(clip,localBounds)??{x:0,y:0,w:0,h:0}:localBounds;
+          if(layerClip.w<=0||layerClip.h<=0)continue;
+        }
+        const subChildren=children.get(layer.id);
         if(layer.kind==='group'){
-          compositePixels(output,width,height,render(layer.id,new Set([...ancestors,layer.id])),width,height,0,0,layer.opacity,layer.blend);
+          compositePixels(output,width,height,render(layer.id,new Set([...ancestors,layer.id]),region,layerClip,workspace),width,height,0,0,layer.opacity,layer.blend,layerClip);
+        }else if(subChildren?.length){
+          const temp=new Uint8ClampedArray(width*height*4);
+          const cel=cels.get(layer.id),buffer=cel&&buffers.get(cel.bufferId);
+          if(override?.layerId===layer.id)compositePixels(temp,width,height,override.rgba,width,height,0,0,cel?.opacity??1,'normal',layerClip);
+          else if(cel&&buffer)compositePixels(temp,width,height,buffer.rgba,buffer.width,buffer.height,cel.x-region.x,cel.y-region.y,cel.opacity,'normal',layerClip);
+          const childOut=render(layer.id,new Set([...ancestors,layer.id]),region,layerClip);
+          compositePixels(temp,width,height,childOut,width,height,0,0,1,'normal',layerClip);
+          compositePixels(output,width,height,temp,width,height,0,0,layer.opacity,layer.blend,layerClip);
         }else{
           const cel=cels.get(layer.id),buffer=cel&&buffers.get(cel.bufferId);
-          if(override?.layerId===layer.id)compositePixels(output,width,height,override.rgba,width,height,0,0,layer.opacity*(cel?.opacity??1),layer.blend);
-          else if(cel&&buffer)compositePixels(output,width,height,buffer.rgba,buffer.width,buffer.height,cel.x-region.x,cel.y-region.y,layer.opacity*cel.opacity,layer.blend);
+          if(override?.layerId===layer.id)compositePixels(output,width,height,override.rgba,width,height,0,0,layer.opacity*(cel?.opacity??1),layer.blend,layerClip);
+          else if(cel&&buffer)compositePixels(output,width,height,buffer.rgba,buffer.width,buffer.height,cel.x-region.x,cel.y-region.y,layer.opacity*cel.opacity,layer.blend,layerClip);
         }
       }
       return output;
     };
-    return render(null,new Set());
+    const hasHierarchy=doc.layers.some(layer=>layer.kind==='group'||layer.parentId!==null);
+    if(override||workspace||width*height<=65536||!children.has(null)||!hasHierarchy)
+      return render(null,new Set(),region,undefined,workspace);
+    const output=new Uint8ClampedArray(width*height*4);
+    const rows=Math.max(1,Math.floor(65536/width));
+    for(let row=0;row<height;row+=rows){
+      const strip={...region,y:region.y+row,h:Math.min(rows,height-row)};
+      output.set(render(null,new Set(),strip),row*width*4);
+    }
+    return output;
+  }
+  export function composeLayerSubtree(doc:TimelineDoc,frameId:string,rootLayerId:string):{width:number;height:number;rgba:Uint8ClampedArray<ArrayBuffer>}|null{
+    const root=doc.layers.find(l=>l.id===rootLayerId);
+    if(!root)return null;
+    const region:Rect=root.bounds?{...root.bounds}:{x:0,y:0,w:doc.width,h:doc.height};
+    const subIds=new Set([rootLayerId,...EditorCore.Timeline.descendantLayerIds(doc,rootLayerId)]);
+    const subDoc:TimelineDoc={
+      ...doc,
+      layers:doc.layers.filter(l=>subIds.has(l.id)).map(l=>l.id===rootLayerId?{...l,parentId:null}:l),
+    };
+    return {width:region.w,height:region.h,rgba:composeFrame(subDoc,frameId,'export',region)};
   }
   export function composeOnion(doc:SpriteDocument,frameIndex:number,before:number,after:number,opacity:number){
     const {width,height}=doc,result=new Uint8ClampedArray(width*height*4);

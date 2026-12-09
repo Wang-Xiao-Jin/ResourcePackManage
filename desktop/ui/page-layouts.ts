@@ -28,6 +28,8 @@ namespace StudioPages {
   }
 
   function mountTools(){
+    const center=find('#tools-view .workbench-tool-center');
+    center.dataset.toolCenter='workbench';
     const tools=find('#tools-view .tools-body');
     mount(tools,'tools',[
       part('parameters','studio.parameters',find('.tools-form')),

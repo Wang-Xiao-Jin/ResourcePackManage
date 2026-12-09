@@ -5,20 +5,20 @@
     "base": "dark"
   },
   "tokens": {
-    "--pal-well": "#1b1d22",
-    "--bg": "#14161a",
-    "--rail": "#0f1115",
-    "--surface": "#1b1e24",
-    "--surface-2": "#22262e",
-    "--ink": "#eceff4",
-    "--muted": "#8f98a8",
-    "--wash": "#252a34",
-    "--wash-hover": "#2f3542",
-    "--line": "#2b303b",
-    "--field-line": "#3a4150",
-    "--accent": "#58a6ff",
-    "--accent-hover": "#79b8ff",
-    "--accent-soft": "rgba(88,166,255,0.16)",
-    "--primary-ink": "#0c1520"
+    "--pal-well": "#111318",
+    "--bg": "#111318",
+    "--rail": "#14171d",
+    "--surface": "#171a21",
+    "--surface-2": "#1f242e",
+    "--ink": "#edf2f8",
+    "--muted": "#8b95a8",
+    "--wash": "#252b38",
+    "--wash-hover": "#282f3d",
+    "--line": "#2c3342",
+    "--field-line": "#364052",
+    "--accent": "#4da3ff",
+    "--accent-hover": "#6ab5ff",
+    "--accent-soft": "rgba(77,163,255,0.16)",
+    "--primary-ink": "#ffffff"
   }
 }

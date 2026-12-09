@@ -12,9 +12,10 @@ const runtimeFiles=['chrome_100_percent.pak','chrome_200_percent.pak','d3dcompil
   'snapshot_blob.bin','v8_context_snapshot.bin','version','vk_swiftshader_icd.json','vk_swiftshader.dll','vulkan-1.dll',
   'locales/zh-CN.pak','locales/en-US.pak'];
 const appFiles=['main.cjs','preload.cjs','changelog.cjs','project.cjs','official.cjs','client-assets.cjs','locales.cjs','locale-store.cjs','icons.cjs','themes.cjs','palettes.cjs','conversion.cjs','keybindings.cjs','locales/zh-CN.json','locales/en-US.json','ui/index.html',
-  'texture-project.cjs','i18n-format.cjs','paths.cjs','mc-lang.cjs','version-rules.cjs','resource-sources.cjs','local-textures.cjs'];
-const appDirs=['icons','themes','palettes','tools','ui/build','ui/licenses'];
-const appAsset=/\.(cjs|js|json|svg|png|webp|woff2|txt)$/i;
+  'texture-project.cjs','i18n-format.cjs','paths.cjs','mc-lang.cjs','version-rules.cjs','resource-sources.cjs','local-textures.cjs',
+  'source-catalog.cjs','bedrock-sources.cjs','project-notes.cjs','rule-plugins.cjs','java-bedrock-conversion.cjs','resource-graph.cjs'];
+const appDirs=['icons','themes','palettes','tools','models','schemas','ui/build','ui/licenses'];
+const appAsset=/\.(cjs|js|json|bbmodel|svg|png|webp|woff2|txt)$/i;
 const dependencyAsset=/\.(js|json)$|(?:^|\/)LICENSE$/i;
 const samePath=(left,right)=>process.platform==='win32'?left.toLowerCase()===right.toLowerCase():left===right;
 const appPrefix='resources/app/';
@@ -78,6 +79,15 @@ function payloadPlan({appRoot=desktop,runtime=path.dirname(require('electron')),
     add(appPrefix+`ui/${name}`,path.join(appRoot,'ui',name));
   for(const directory of appDirs)
     for(const name of filesIn(appRoot,directory,name=>appAsset.test(name)))add(appPrefix+name,path.join(appRoot,name));
+  if(process.argv.includes('--skip-build')){
+    const html=fs.readFileSync(path.join(appRoot,'ui','index.html'),'utf8');
+    for(const [,doubleQuoted,singleQuoted,unquoted] of html.matchAll(/<script\b[^>]*\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)){
+      const source=doubleQuoted??singleQuoted??unquoted;
+      if(/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(source))continue;
+      const file=path.posix.normalize(source.split(/[?#]/,1)[0]);
+      if(!plan.has(appPrefix+`ui/${file}`))throw new Error(`发行包缺少 HTML 引用的脚本：${file}`);
+    }
+  }
   for(const name of filesIn(dependency,'',name=>dependencyAsset.test(name)))
     add(appPrefix+`node_modules/adm-zip/${name}`,path.join(dependency,name));
   add(appPrefix+'LICENSE',license);

@@ -1,43 +1,37 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src blob: data:; font-src 'self'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><title data-i18n="appTitle">资源包工作台</title>
-<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="shared-controls.css"><link rel="stylesheet" href="dock.css"><link rel="stylesheet" href="path-breadcrumb.css"><link rel="stylesheet" href="resource-browser.css"></head><body>
+<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="shared-controls.css"><link rel="stylesheet" href="dock.css"><link rel="stylesheet" href="path-breadcrumb.css"><link rel="stylesheet" href="resource-browser.css"><link rel="stylesheet" href="creator.css"></head><body>
 <div class="app-shell">
-  <aside class="app-rail" aria-label="主导航" data-i18n-aria-label="nav.main">
-    <div class="rail-top">
-      <button id="home" class="rail-btn brand-rail" aria-label="资源包工作台首页" title="首页 · 资源包工作台" data-i18n-title="home.windowTitle" data-i18n-aria-label="home.accessibleTitle"><i class="icon box"></i></button>
-      <div class="rail-divider"></div>
-      <nav id="rail-project-nav" class="rail-nav" aria-label="工作模式" data-i18n-aria-label="nav.workMode">
-        <button id="mode-manage" type="button" class="rail-btn" aria-pressed="false" data-icon="folder" hidden title="资源管理" aria-label="资源管理" data-i18n-title="nav.manage"></button>
-        <button id="mode-draw" type="button" class="rail-btn" aria-pressed="false" data-icon="edit" title="绘制工作台" aria-label="绘制工作台" data-i18n-title="nav.draw"></button>
-        <button id="mode-tools" type="button" class="rail-btn" aria-pressed="false" data-icon="toolbox" title="工具箱" aria-label="工具箱" data-i18n-title="nav.tools"></button>
-        <button id="mode-format-code" type="button" class="rail-btn" aria-pressed="false" data-icon="formatCode" data-i18n-title="formatCode.title" data-i18n-aria-label="formatCode.title"></button>
-        <button id="mode-mc-lang" type="button" class="rail-btn" aria-pressed="false" data-icon="fileLang" hidden data-i18n-title="mcLang.title" data-i18n-aria-label="mcLang.title"></button>
-        <button id="mode-pack-info" type="button" class="rail-btn" aria-pressed="false" data-icon="packInfo" hidden data-i18n-title="packInfo.nav" data-i18n-aria-label="packInfo.nav"></button>
-      </nav>
-    </div>
-    <div class="rail-bottom">
-      <button id="download-tray" type="button" class="rail-btn" title="下载管理" aria-label="下载" data-i18n-title="nav.downloadManager" data-i18n-aria-label="downloads"><span class="rail-ico" data-icon="download"></span><span id="download-tray-label" class="rail-badge"></span></button>
-      <button id="logs" type="button" class="rail-btn" data-icon="logs" title="运行日志" aria-label="日志" data-i18n-title="nav.runtimeLog" data-i18n-aria-label="logs"></button>
-      <button id="settings" type="button" class="rail-btn" data-icon="settings" title="设置" aria-label="设置" data-i18n-title="settings" data-i18n-aria-label="settings"></button>
-    </div>
-  </aside>
-
   <div class="app-main-col">
-    <header class="app-topbar">
+    <header class="app-topbar" aria-label="主导航" data-i18n-aria-label="nav.main">
       <div class="topbar-left">
+        <button id="home" type="button" class="brand-btn" aria-pressed="true" aria-label="资源包工作台首页" title="首页 · 资源包工作台" data-i18n-title="home.windowTitle" data-i18n-aria-label="home.accessibleTitle">
+          <span class="brand-emblem" aria-hidden="true"><i class="icon box"></i></span>
+          <span class="app-brand-name" data-i18n="appTitle">资源包工作台</span>
+        </button>
         <nav class="crumbs path-breadcrumb path-breadcrumb-top" aria-label="面包屑" data-i18n-aria-label="nav.breadcrumbs">
           <ol class="path-breadcrumb-trail">
-            <li class="path-breadcrumb-item"><span class="app-brand-name" data-i18n="appTitle">资源包工作台</span></li>
-            <li class="path-breadcrumb-item"><button id="active" class="path-breadcrumb-segment" type="button" hidden></button></li>
-            <li class="path-breadcrumb-item"><span id="crumb" class="path-breadcrumb-segment" aria-current="page" data-i18n="home">首页</span></li>
+            <li class="path-breadcrumb-item"><button id="active" class="path-breadcrumb-segment topbar-project-pill" type="button" hidden></button></li>
+            <li class="path-breadcrumb-item"><span id="crumb" class="path-breadcrumb-segment topbar-crumb-tag" aria-current="page" data-i18n="home">首页</span></li>
           </ol>
         </nav>
       </div>
+      <nav id="rail-project-nav" class="topbar-nav" aria-label="工作模式" data-i18n-aria-label="nav.workMode">
+        <button id="mode-manage" type="button" class="nav-pill" aria-pressed="false" data-icon="folder" hidden title="资源库" aria-label="资源库" data-i18n-title="nav.manage"><span data-i18n="nav.manage">资源库</span></button>
+        <button id="mode-draw" type="button" class="nav-pill" aria-pressed="false" data-icon="edit" title="创作台" aria-label="创作台" data-i18n-title="nav.draw"><span data-i18n="nav.draw">创作台</span></button>
+        <button id="mode-pack-info" type="button" class="nav-pill" aria-pressed="false" data-icon="packInfo" hidden data-i18n-title="packInfo.nav" data-i18n-aria-label="packInfo.nav"><span data-i18n="packInfo.nav">包信息</span></button>
+        <button id="mode-mc-lang" type="button" class="nav-pill" aria-pressed="false" data-icon="fileLang" hidden data-i18n-title="mcLang.title" data-i18n-aria-label="mcLang.title"><span data-i18n="mcLang.title">翻译键</span></button>
+        <button id="mode-tools" type="button" class="nav-pill" aria-pressed="false" data-icon="toolbox" title="工具箱" aria-label="工具箱" data-i18n-title="nav.tools"><span data-i18n="nav.tools">工具箱</span></button>
+        <button id="mode-format-code" type="button" class="nav-pill" aria-pressed="false" data-icon="formatCode" data-i18n-title="formatCode.title" data-i18n-aria-label="formatCode.title"><span data-i18n="formatCode.title">格式化代码</span></button>
+      </nav>
       <div class="topbar-right">
+        <button id="download-tray" type="button" class="topbar-icon-btn" title="下载管理" aria-label="下载" data-i18n-title="nav.downloadManager" data-i18n-aria-label="downloads"><span class="rail-ico" data-icon="download"></span><span id="download-tray-label" class="rail-badge"></span></button>
+        <button id="logs" type="button" class="topbar-icon-btn" data-icon="logs" title="运行日志" aria-label="日志" data-i18n-title="nav.runtimeLog" data-i18n-aria-label="logs"></button>
         <div class="theme-wrap">
           <button id="theme" type="button" class="topbar-pill" aria-expanded="false" aria-controls="theme-menu"></button>
           <div id="theme-menu" class="ui-menu" hidden></div>
         </div>
+        <button id="settings" type="button" class="topbar-icon-btn" data-icon="settings" title="设置" aria-label="设置" data-i18n-title="settings" data-i18n-aria-label="settings"></button>
       </div>
     </header>
 
@@ -46,14 +40,33 @@
         <div class="landing-shell">
           <div class="landing-hero">
             <div class="hero-copy">
-              <h1 data-i18n="appTitle">资源包工作台</h1>
-              <p class="hero-sub" data-i18n="home.intro">面向 Minecraft Java 版资源包的现代创作、像素绘制与批处理工坊</p>
+              <div class="hero-brand-row">
+                <span class="hero-badge-cube" aria-hidden="true"><i class="icon box"></i></span>
+                <div>
+                  <h1 data-i18n="appTitle">资源包工作台</h1>
+                  <p class="hero-sub" data-i18n="home.intro">面向 Minecraft 资源包与 2D/3D 模型的现代一体化创作工坊</p>
+                </div>
+              </div>
             </div>
             <nav class="home-actions" aria-label="项目操作" data-i18n-aria-label="home.projectActions">
               <button class="primary" id="new"><i class="icon plus"></i><span data-i18n="newProject">新建项目</span></button>
               <button id="open"><i class="icon folder"></i><span data-i18n="openProject">打开项目</span></button>
               <button id="import"><i class="icon import"></i><span data-i18n="importPack">导入资源包</span></button>
             </nav>
+            <div class="home-creator-card">
+              <div class="home-creator-head">
+                <strong data-i18n="home.quickCreatorTitle">免项目直达创作台</strong>
+                <p data-i18n="home.quickCreatorSub">无需打开资源包，直接进行 2D 像素绘制、3D 建模与实体涂装</p>
+              </div>
+              <div class="home-creator-grid">
+                <button id="home-enter-creator" type="button" class="primary" data-icon="edit"><span data-i18n="home.quickCreatorEnter">进入创作台</span></button>
+                <button id="home-new-texture" type="button" data-icon="plus" data-i18n="keybind.file.new">新建贴图</button>
+                <button id="home-new-model" type="button" data-icon="plus"><span data-i18n="home.quickCreatorNewModel">新建 3D 模型</span></button>
+                <button id="home-entity-presets" type="button" data-icon="swatch"><span data-i18n="home.quickCreatorPresets">原版实体涂装</span></button>
+                <button id="home-open-model" type="button" data-icon="folder"><span data-i18n="home.quickCreatorOpenModel">打开模型文件</span></button>
+              </div>
+              <button id="home-format-code" type="button" class="home-subtle-link" data-icon="formatCode"><span data-i18n="formatCode.title">格式化代码</span></button>
+            </div>
           </div>
           <div class="project-list">
             <div class="list-head">
@@ -61,6 +74,10 @@
               <div class="switch"><button id="recent" aria-pressed="true" data-i18n="recentProjects">最近项目</button><button id="all" aria-pressed="false" data-i18n="allProjects">全部项目</button></div>
             </div>
             <div id="entries"></div>
+            <div id="home-recent-models-section" class="home-recent-models" hidden>
+              <div class="list-head home-sub-head"><h3 data-i18n="creator.empty.recentModels">最近独立模型项目</h3></div>
+              <div id="home-recent-models" class="home-model-entries"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -77,7 +94,7 @@
         <div class="draft-card">
           <h1 id="draft-title"></h1>
           <form>
-            <fieldset id="import-tools"><legend data-i18n="project.packSource">资源包来源</legend><div class="actions"><button type="button" id="source-zip" data-i18n="project.chooseZip">选择 ZIP</button><button type="button" id="source-folder" data-i18n="project.chooseSourceFolder">选择文件夹</button></div><p id="source-info" class="value"></p><small id="source-format-hint" class="muted-note" hidden></small></fieldset>
+            <fieldset id="import-tools"><legend data-i18n="project.packSource">资源包来源</legend><div class="actions"><button type="button" id="source-zip" data-i18n="project.chooseZip">选择 ZIP</button><button type="button" id="source-folder" data-i18n="project.chooseSourceFolder">选择文件夹</button></div><p id="source-info" class="value"></p><small class="muted-note" data-i18n="project.importJavaOnly"></small><small id="source-format-hint" class="muted-note" hidden></small></fieldset>
             <div class="fields"><label><span data-i18n="project.name">项目名称</span><input id="name" required></label><label><span data-i18n="project.referenceVersion">对照版本</span><button type="button" id="version" aria-haspopup="dialog" aria-expanded="false" aria-controls="release-picker"></button></label></div>
             <div id="release-picker" role="dialog" aria-label="选择版本" hidden data-i18n-aria-label="project.chooseReferenceVersion"><div id="release-modes" class="actions" hidden></div><input id="release-search" aria-label="搜索具体版本" placeholder="搜索具体版本" autocomplete="off" data-i18n-placeholder="project.searchRelease" data-i18n-aria-label="project.searchRelease"><div class="release-columns"><div id="families" aria-label="大版本" data-i18n-aria-label="project.versionFamilies"></div><div id="releases" aria-label="具体版本" data-i18n-aria-label="project.releases"></div></div><div id="release-actions" class="actions" hidden></div></div>
             <div class="actions"><button type="button" id="versions" data-i18n="project.refreshReleases">刷新正式版</button><button type="button" id="download" data-i18n="project.downloadClient">下载此版客户端</button><span id="catalog-status" class="value"></span></div>
@@ -122,17 +139,34 @@
         </div>
 
         <div id="manage-view">
-          <div class="workspace-toolbar">
-            <div class="toolbar-left">
-              <button id="new-resource-btn" type="button" class="btn-sm" data-icon="plus" data-i18n-title="resource.newTemplateHint"><span data-i18n="resource.newTemplateBtn"></span></button>
-              <button id="ns-add-btn" type="button" class="icon-btn sm" data-icon="plus" data-i18n-title="resource.newNamespace" data-i18n-aria-label="resource.newNamespace"></button>
-              <button id="folder-add-btn" type="button" class="icon-btn sm" data-icon="folder" data-i18n-title="resource.newSubfolder" data-i18n-aria-label="resource.newSubfolder"></button>
+          <div class="workspace-toolbar wb-menubar" role="menubar" aria-label="资源库菜单">
+            <div class="wb-menubar-left">
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.file">文件 (F)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button id="new-resource-btn" type="button" role="menuitem" data-icon="plus" data-i18n-title="resource.newTemplateHint"><span data-i18n="resource.newTemplateBtn">新建配置</span></button>
+                  <button id="ns-add-btn" type="button" role="menuitem" data-icon="plus" data-i18n-title="resource.newNamespace"><span data-i18n="resource.newNamespace">新建命名空间</span></button>
+                  <button id="folder-add-btn" type="button" role="menuitem" data-icon="folder" data-i18n-title="resource.newSubfolder"><span data-i18n="resource.newSubfolder">新建子目录</span></button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.view">视图 (V)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button id="open-selected-relations" type="button" role="menuitem" data-icon="layers" data-i18n-title="graph.title"><span data-i18n="graph.title">资源关系网</span></button>
+                  <button id="pack-project-notes" type="button" role="menuitem" data-icon="logs" data-i18n-title="projectNotes.title"><span data-i18n="projectNotes.title">项目笔记与标注</span></button>
+                  <button id="refresh" type="button" role="menuitem" data-icon="refresh" data-i18n-title="resource.refreshList"><span data-i18n="refresh">刷新</span></button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.tools">工具 (T)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-menubar-click="template-settings" data-i18n="resource.templateSettings">模板设置</button>
+                  <button type="button" role="menuitem" data-menubar-click="diagnose" data-i18n="checkPack">检查资源包</button>
+                  <button type="button" role="menuitem" data-menubar-click="export" data-i18n="exportZip">导出 ZIP</button>
+                </div>
+              </div>
             </div>
-            <div class="toolbar-mid">
-              <button id="save-scope" class="btn-sm" title="保存当前筛选范围" data-i18n-title="resource.saveCurrentScope" data-i18n="resource.saveScope">保存范围</button>
-              <button id="refresh" class="icon-btn sm" title="刷新资源清单" aria-label="刷新" data-icon="refresh" data-i18n-title="resource.refreshList" data-i18n-aria-label="refresh"></button>
-            </div>
-            <div class="toolbar-right">
+            <div class="wb-menubar-right toolbar-right">
               <span class="toolbar-label" data-i18n="project.convert">转换</span>
               <button type="button" id="convert-target" aria-label="转换目标版本" data-i18n-aria-label="project.conversionTarget"></button>
               <select id="conversion-mode" data-i18n-aria-label="conversion.mode"><option value="direct" data-i18n="conversion.direct"></option><option value="overlay" data-i18n="conversion.overlay"></option></select>
@@ -158,8 +192,16 @@
             </form>
           </dialog>
             <aside id="inspector" aria-label="贴图详情与原版对照" data-i18n-aria-label="resource.inspector" hidden>
-              <div class="inspector-head"><strong id="inspect-name" data-i18n="resource.textureDetails">贴图详情</strong></div>
+              <div class="inspector-head"><strong id="inspect-name" data-i18n="resource.textureDetails">贴图详情</strong><button id="resource-project-notes" type="button" class="icon-btn sm" data-icon="logs" data-i18n-title="projectNotes.title" data-i18n-aria-label="projectNotes.title"></button></div>
               <p id="inspect-empty" data-i18n="resource.inspectEmpty">选择一张贴图，查看路径和可用操作。</p>
+              <div id="inspector-model-card" class="inspector-model-card" hidden>
+                <div id="inspector-model-viewport" class="inspector-model-viewport"></div>
+                <div id="inspector-model-slots" class="inspector-model-slots"></div>
+                <div class="inspector-model-actions">
+                  <button id="inspector-open-creator-paint" type="button" class="primary" data-icon="edit"><span data-i18n="inspector.enterCreatorPaint">进入创作台绘制</span></button>
+                  <button id="inspector-open-creator-preview" type="button" data-icon="fit"><span data-i18n="inspector.openMultiPreview">多视口预览</span></button>
+                </div>
+              </div>
               <div id="generic-detail" class="inspector-scroll" hidden><small id="generic-path"></small><small id="generic-meta"></small><img id="resource-image" alt="" hidden><audio id="resource-audio" controls hidden></audio><pre id="resource-source-text" hidden></pre><div id="generic-actions" class="actions"></div><p id="generic-status" role="status"></p></div>
               <div id="inspect-detail" class="inspector-scroll" hidden>
                 <small id="inspect-namespace"></small>
@@ -171,46 +213,107 @@
                 </div>
                 <button id="inspect-zoom" type="button" class="btn-sm zoom-trigger" data-icon="zoom"><span data-i18n="resource.enlargeComparison">放大对比</span></button>
                 <div class="inspector-actions">
-                  <button id="inspect-pixel" type="button" class="primary" data-icon="pencil"><span data-i18n="editInternal">内置像素编辑</span></button>
-                  <button id="inspect-edit-mcmeta" type="button" hidden></button>
-                  <button id="inspect-project-open" type="button" hidden data-i18n="resource.openProjectFile">打开项目文件</button><button id="inspect-raw-open" type="button" hidden data-i18n="resource.openOriginalImage">查看/编辑原始图片</button>
-                  <button id="inspect-draft-ref" type="button" class="primary" data-icon="copy" hidden><span data-i18n="resource.copyAndEdit"></span></button>
-                  <button id="inspect-draft-blank" type="button" data-icon="plus" hidden><span data-i18n="resource.blankCreate">创建空白贴图</span></button>
-                  <button id="inspect-edit" type="button" data-icon="external"><span data-i18n="editExternal">默认程序编辑</span></button>
-                  <button id="inspect-reveal" type="button" data-icon="folder"><span data-i18n="revealFile">打开所在位置</span></button>
-                  <button id="inspect-copy" type="button" data-icon="copy"><span data-i18n="copyPath">复制路径</span></button>
-                  <button id="inspect-rename" type="button" data-i18n="resource.rename">重命名</button><button id="inspect-move" type="button" data-i18n="resource.move">移动位置</button><button id="inspect-duplicate" type="button" data-i18n="resource.duplicate">复制副本</button><button id="inspect-delete" type="button" data-i18n="resource.delete">删除</button>
+                  <button id="inspect-pixel" type="button" class="primary" data-icon="pencil" data-i18n-title="editInternal" data-i18n-aria-label="editInternal"><span data-i18n="editInternal">内置像素编辑</span></button>
+                  <button id="inspect-draft-ref" type="button" class="primary" data-icon="copy" data-i18n-title="resource.copyAndEdit" data-i18n-aria-label="resource.copyAndEdit" hidden><span data-i18n="resource.copyAndEdit"></span></button>
+                  <div class="inspector-tools" role="group" data-i18n-aria-label="resource.inspectorActions">
+                    <button id="inspect-edit-mcmeta" type="button" class="icon-btn sm" data-icon="fileMcmeta" hidden></button>
+                    <button id="inspect-project-open" type="button" class="icon-btn sm" hidden data-icon="external" data-i18n-title="resource.openProjectFile" data-i18n-aria-label="resource.openProjectFile"></button>
+                    <button id="inspect-raw-open" type="button" class="icon-btn sm" hidden data-icon="fileTexture" data-i18n-title="resource.openOriginalImage" data-i18n-aria-label="resource.openOriginalImage"></button>
+                    <button id="inspect-draft-blank" type="button" class="icon-btn sm" data-icon="plus" hidden data-i18n-title="resource.blankCreate" data-i18n-aria-label="resource.blankCreate"></button>
+                    <button id="inspect-edit" type="button" class="icon-btn sm" data-icon="external" data-i18n-title="editExternal" data-i18n-aria-label="editExternal"></button>
+                    <button id="inspect-reveal" type="button" class="icon-btn sm" data-icon="folder" data-i18n-title="revealFile" data-i18n-aria-label="revealFile"></button>
+                    <button id="inspect-copy" type="button" class="icon-btn sm" data-icon="copy" data-i18n-title="copyPath" data-i18n-aria-label="copyPath"></button>
+                    <button id="inspect-rename" type="button" class="icon-btn sm" data-icon="edit" data-i18n-title="resource.rename" data-i18n-aria-label="resource.rename"></button>
+                    <button id="inspect-move" type="button" class="icon-btn sm" data-icon="move" data-i18n-title="resource.move" data-i18n-aria-label="resource.move"></button>
+                    <button id="inspect-duplicate" type="button" class="icon-btn sm" data-icon="copy" data-i18n-title="resource.duplicate" data-i18n-aria-label="resource.duplicate"></button>
+                    <button id="inspect-delete" type="button" class="icon-btn sm" data-icon="trash" data-i18n-title="resource.delete" data-i18n-aria-label="resource.delete"></button>
+                  </div>
                 </div>
               </div>
             </aside>
         </div>
 
         <div id="draw-workbench" hidden>
-          <div class="wb-topbar">
-            <div class="wb-actions">
+          <div class="wb-topbar wb-menubar" role="menubar" aria-label="创作台菜单">
+            <div class="wb-menubar-left">
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.file">文件 (F)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-menubar-click="creator-add-model" data-i18n="creator.hub.newModel">新建模型 / 贴图</button>
+                  <button type="button" role="menuitem" data-menubar-click="creator-add-template" data-i18n="creator.hub.presetsTitle">模板库</button>
+                  <button id="wb-open-local" type="button" role="menuitem" data-icon="folder" data-i18n="editor.local.open">打开本地图片或 ASE</button>
+                  <div class="wb-menu-sep"></div>
+                  <button id="ed-save" type="button" role="menuitem" data-icon="save" data-i18n="save">保存</button>
+                  <button id="ed-save-as" type="button" role="menuitem" hidden data-i18n="editor.local.saveAs">另存为</button>
+                  <button id="ed-edit-mcmeta" type="button" role="menuitem" hidden></button>
+                  <div class="wb-menu-sep"></div>
+                  <button id="ed-open-interchange" type="button" role="menuitem" data-i18n="editor.fileInterchange">文件互通…</button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.edit">编辑 (E)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-menubar-click="ed-undo" data-i18n="undo">撤销</button>
+                  <button type="button" role="menuitem" data-menubar-click="ed-redo" data-i18n="redo">重做</button>
+                  <div class="wb-menu-sep"></div>
+                  <button type="button" role="menuitem" data-menubar-click="ed-clear-sel" data-i18n="editor.tools.clearSelection">清除选区</button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.sprite">精灵 (S)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-menubar-click="ed-open-sprite-size" data-i18n="editor.size.spriteDialog">精灵尺寸…</button>
+                  <button type="button" role="menuitem" data-menubar-click="ed-open-canvas-size" data-i18n="editor.size.canvasDialog">画布尺寸…</button>
+                  <div class="wb-menu-sep"></div>
+                  <button type="button" role="menuitem" data-menubar-click="ed-flip-x" data-i18n="editor.flipHorizontal">水平翻转</button>
+                  <button type="button" role="menuitem" data-menubar-click="ed-flip-y" data-i18n="editor.flipVertical">垂直翻转</button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.layer">图层 (L)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-menubar-click="ed-layer-add" data-i18n="editor.layer.add">新建图层</button>
+                  <button type="button" role="menuitem" data-menubar-click="ed-layer-more-btn" data-i18n="editor.layer.moreActions">更多图层操作</button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.frame">帧 (R)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-menubar-click="ed-anim-add" data-i18n="editor.animation.addFrame">新增动图帧</button>
+                  <button type="button" role="menuitem" data-menubar-click="ed-anim-play" data-i18n="editor.animation.togglePlay">播放/暂停动图</button>
+                  <button type="button" role="menuitem" data-menubar-click="ed-tags-popover-btn" data-i18n="editor.animation.tagSettings">播放标签</button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.tools">工具 (T)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" data-color-tool="0" data-i18n="recolorTitle">精确换色</button>
+                  <button type="button" role="menuitem" data-color-tool="1" data-i18n="editor.paletteSwap.title">色板替换</button>
+                  <button type="button" role="menuitem" data-color-tool="2" data-i18n="editor.filter.title">像素滤镜</button>
+                  <button type="button" role="menuitem" data-color-tool="3" data-i18n="levelsTitle">色阶调整</button>
+                  <button type="button" role="menuitem" data-color-tool="4" data-i18n="editor.mergeColors.title">相近色合并</button>
+                </div>
+              </div>
+              <div class="wb-menu-item">
+                <button type="button" class="wb-menu-trigger" aria-haspopup="menu" aria-expanded="false" data-i18n="menubar.view">视图 (V)</button>
+                <div class="wb-menu-pop ui-menu" role="menu" hidden>
+                  <button id="ed-preview-toggle" type="button" role="menuitem" data-i18n="editor.preview">预览</button>
+                  <button id="creator-project-notes" type="button" role="menuitem" data-i18n="projectNotes.title">项目笔记与标注</button>
+                  <button id="ed-keybindings-btn" type="button" role="menuitem" data-i18n="keybind.edit.keybindings">快捷键</button>
+                </div>
+              </div>
+            </div>
+            <div class="wb-menubar-right wb-actions">
               <span id="ed-file-mode" hidden></span><button id="ed-mode-switch" type="button" class="btn-sm" hidden></button><button id="ed-project-retry" type="button" class="btn-sm" hidden data-i18n="editor.retryOriginalExport">重试导出原图</button>
+              <span id="ed-brush-toast" role="status" hidden></span>
+              <div id="ed-status"></div>
               <div class="wb-action-group">
                 <button id="ed-undo" type="button" class="icon-btn sm" data-icon="undo" data-i18n-title="undo" title="撤销 (Ctrl+Z)"></button>
                 <button id="ed-redo" type="button" class="icon-btn sm" data-icon="redo" data-i18n-title="redo" title="重做 (Ctrl+Y)"></button>
               </div>
-              <button id="ed-save" type="button" class="primary btn-sm" data-icon="save" data-i18n="save">保存</button>
-              <button id="ed-save-as" type="button" class="btn-sm" hidden data-i18n="editor.local.saveAs">另存为</button>
-              <button id="wb-open-local" type="button" class="btn-sm" data-icon="folder" data-i18n="editor.local.open">打开本地图片或 ASE</button>
-              <button id="ed-edit-mcmeta" type="button" class="btn-sm" hidden></button>
-              <details class="ed-format"><summary data-i18n="editor.fileInterchange">文件互通</summary><div>
-                <button id="ed-ase-import" type="button" data-i18n="editor.importAseprite">导入 Aseprite</button><button id="ed-ase-export" type="button" data-i18n="editor.saveAseprite">保存 Aseprite</button>
-                <label><span data-i18n="editor.sheet.cellWidth">格宽</span> <input id="ed-sheet-width" type="number" min="1" value="16"></label><label><span data-i18n="editor.sheet.cellHeight">格高</span> <input id="ed-sheet-height" type="number" min="1" value="16"></label>
-                <label><span data-i18n="editor.sheet.columns">列数</span> <input id="ed-sheet-columns" type="number" min="1" value="1"></label>
-                <select id="ed-sheet-order" aria-label="精灵表顺序" data-i18n-aria-label="editor.sheet.order"><option value="row-major" data-i18n="editor.sheet.rowMajor">行优先</option><option value="column-major" data-i18n="editor.sheet.columnMajor">列优先</option></select>
-                <button id="ed-sheet-import" type="button" data-i18n="editor.sheet.import">导入精灵表</button><button id="ed-sheet-export" type="button" data-i18n="editor.sheet.export">导出精灵表</button>
-              </div></details>
-              <button id="ed-preview-toggle" type="button" class="btn-sm" data-i18n="editor.preview">预览</button>
-              <button id="ed-keybindings-btn" type="button" class="btn-sm" data-i18n="keybind.edit.keybindings">快捷键</button>
-              <span id="ed-brush-toast" role="status" hidden></span>
-              <aside id="ed-preview" hidden aria-label="动画预览" data-i18n-aria-label="editor.animation.preview"><header><span id="ed-preview-handle" data-i18n="editor.animation.preview">动画预览</span><select id="ed-preview-scale" aria-label="预览倍率" data-i18n-aria-label="editor.animation.previewScale"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select><button id="ed-preview-close" type="button" aria-label="关闭预览" data-i18n-aria-label="editor.animation.closePreview">×</button></header><div><canvas id="ed-preview-canvas"></canvas></div></aside>
               <button id="ed-close" type="button" class="icon-btn sm" data-icon="close" data-i18n-title="close" title="返回资源管理"></button>
             </div>
-            <div id="ed-status"></div>
+            <aside id="ed-preview" hidden aria-label="动画预览" data-i18n-aria-label="editor.animation.preview"><header><span id="ed-preview-handle" data-i18n="editor.animation.preview">动画预览</span><select id="ed-preview-scale" aria-label="预览倍率" data-i18n-aria-label="editor.animation.previewScale"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select><button id="ed-preview-close" type="button" aria-label="关闭预览" data-i18n-aria-label="editor.animation.closePreview">×</button></header><div><canvas id="ed-preview-canvas"></canvas></div></aside>
           </div>
 
           <div class="wb-main-split" id="draw-dock">
@@ -396,6 +499,7 @@
                       </div>
                     </div>
                     <button id="ed-atlas-export" type="button" class="btn-sm" hidden title="将当前图集网格切片导出为独立 PNG" data-i18n-title="editor.atlas.exportHint" data-i18n="editor.atlas.slice">切片</button>
+                    <button id="ed-uv-wireframe" type="button" class="bar-pop-btn" aria-pressed="false" title="在 2D 画布覆盖层显示关联 3D 模型的 UV 线框（不影响导出）" data-i18n-title="editor.uvWireframeHint"><span data-i18n="editor.uvWireframe">UV 线框</span></button>
                     <span class="bar-sep"></span>
                     <div class="bar-pop-wrap">
                       <button id="ed-size-btn" type="button" class="bar-pop-btn" title="精灵尺寸 / 画布尺寸" data-i18n-title="editor.size.spriteAndCanvas"><span data-i18n="editor.size.menu">尺寸 ▾</span></button>
@@ -418,16 +522,48 @@
               </div>
               </template>
               <div id="wb-empty" class="wb-empty">
-                <p id="wb-empty-project-hint" data-i18n="editor.emptyHint">从底部「资源选择」页选择贴图开始绘制，或在「资源管理」中双击贴图进入。</p>
-                <p id="wb-empty-local-hint" hidden data-i18n="editor.local.emptyHint">新建空白贴图，或打开和拖入本地 PNG / ASE 文件。</p>
-                <button id="wb-empty-new" type="button" class="primary btn-sm" data-i18n="editor.newTextureButton">+ 新建贴图 (Ctrl+N)</button>
-                <button id="wb-empty-open" type="button" class="btn-sm" data-i18n="editor.local.open">打开本地图片或 ASE</button>
+                <div class="wb-empty-legacy-hints" hidden>
+                  <p id="wb-empty-project-hint" data-i18n="editor.emptyHint">从底部「资源选择」页选择贴图开始绘制，或在「资源管理」中双击贴图进入。</p>
+                  <p id="wb-empty-local-hint" hidden data-i18n="editor.local.emptyHint">新建空白贴图，或打开和拖入本地 PNG / ASE 文件。</p>
+                  <button id="wb-empty-new" type="button" class="primary btn-sm" data-i18n="editor.newTextureButton">+ 新建贴图 (Ctrl+N)</button>
+                  <button id="wb-empty-open" type="button" class="btn-sm" data-i18n="editor.local.open">打开本地图片或 ASE</button>
+                  <button id="creator-open-existing" type="button" hidden></button>
+                </div>
+                <div id="creator-hub-mount" class="cw-hub-mount"></div>
               </div>
               <div class="wb-tool-rail" id="ed-tools" role="toolbar" aria-orientation="vertical" aria-label="绘图工具" data-i18n-aria-label="editor.tools.label">
                 <button type="button" class="icon-btn" id="ed-clear-sel" data-icon="clearSel" title="清除选区 (Esc)" aria-label="清除选区" data-i18n-title="editor.tools.clearSelectionShortcut" data-i18n-aria-label="editor.tools.clearSelection"></button>
               </div>
               <div id="wb-shared-tools" class="wb-shared-tools"></div>
 
+              <dialog id="ed-interchange-dialog" class="wb-dialog" data-variant="form" aria-labelledby="ed-interchange-title" closedby="any">
+                <div class="dialog-head"><h2 id="ed-interchange-title" data-i18n="editor.fileInterchange">文件互通</h2><button id="ed-interchange-close" type="button" data-i18n="close">关闭</button></div>
+                <div class="dialog-body ed-interchange-body">
+                  <section class="ed-card">
+                    <h3 class="ed-interchange-section-title">Aseprite (.ase / .aseprite)</h3>
+                    <div class="ed-row">
+                      <button id="ed-ase-import" type="button" data-i18n="editor.importAseprite">导入 Aseprite</button>
+                      <button id="ed-ase-export" type="button" data-i18n="editor.saveAseprite">保存 Aseprite</button>
+                    </div>
+                  </section>
+                  <section class="ed-card">
+                    <h3 class="ed-interchange-section-title" data-i18n="editor.sheet.sectionTitle">精灵表 (Spritesheet)</h3>
+                    <div class="ed-interchange-grid">
+                      <label><span data-i18n="editor.sheet.cellWidth">格宽</span><input id="ed-sheet-width" type="number" min="1" value="16"></label>
+                      <label><span data-i18n="editor.sheet.cellHeight">格高</span><input id="ed-sheet-height" type="number" min="1" value="16"></label>
+                      <label><span data-i18n="editor.sheet.columns">列数</span><input id="ed-sheet-columns" type="number" min="1" value="1"></label>
+                      <label><span data-i18n="editor.sheet.order">排列顺序</span><select id="ed-sheet-order" aria-label="精灵表顺序" data-i18n-aria-label="editor.sheet.order"><option value="row-major" data-i18n="editor.sheet.rowMajor">行优先</option><option value="column-major" data-i18n="editor.sheet.columnMajor">列优先</option></select></label>
+                    </div>
+                    <div class="ed-row">
+                      <button id="ed-sheet-import" type="button" data-i18n="editor.sheet.import">导入精灵表</button>
+                      <button id="ed-sheet-export" type="button" class="primary" data-i18n="editor.sheet.export">导出精灵表</button>
+                    </div>
+                  </section>
+                </div>
+              </dialog>
+              <dialog id="ed-color-tools-dialog" class="wb-dialog" data-variant="form" aria-labelledby="ed-color-tools-title" closedby="any">
+                <div class="dialog-head"><h2 id="ed-color-tools-title" data-i18n="editor.colorTools">调色与换色</h2><button id="ed-color-tools-close" type="button" data-i18n="close">关闭</button></div>
+                <div class="dialog-body">
               <aside class="wb-right" id="wb-right" aria-label="调色与换色" data-i18n-aria-label="editor.colorTools">
                 <details class="ed-card ed-fold" open><summary data-i18n="recolorTitle">精确换色</summary><div class="ed-color-row"><label><span data-i18n="editor.recolor.source">源色</span><input id="ed-recolor-src" type="color" value="#2f5d73"></label><label><span data-i18n="editor.recolor.target">目标色</span><input id="ed-recolor-dst" type="color" value="#89b8cd"></label></div><div class="ed-row"><button id="ed-recolor-pick" type="button" class="nowrap-btn btn-sm" data-i18n="pickCurrent">取当前色</button><select id="ed-recolor-scope" aria-label="换色范围" data-i18n-aria-label="editor.recolor.scope"><option value="all" data-i18n="scopeAll">整图</option><option value="selection" data-i18n="scopeSel">仅选区</option></select></div><div class="ed-row"><small id="ed-recolor-count" data-i18n="editor.recolor.zeroAffected">影响 0 像素</small><button id="ed-recolor-apply" type="button" class="btn-sm" data-i18n="applyRecolor">应用换色</button></div></details>
                 <details class="ed-card ed-fold"><summary data-i18n="editor.paletteSwap.title">色板替换</summary><div class="ed-row"><select id="ed-palswap-mode" aria-label="映射方式" data-i18n-aria-label="editor.paletteSwap.mapping"><option value="nearest" data-i18n="editor.paletteSwap.nearest">最近色映射</option><option value="luma" data-i18n="editor.paletteSwap.brightness">按亮度映射</option></select><select id="ed-palswap-scope" aria-label="替换范围" data-i18n-aria-label="editor.paletteSwap.scope"><option value="all" data-i18n="scopeAll">整图</option><option value="selection" data-i18n="scopeSel">仅选区</option></select></div><div class="ed-row"><small data-i18n="editor.paletteSwap.useActive">映射至当前左侧色板</small><button id="ed-palswap-apply" type="button" class="btn-sm" data-icon="swap"><span data-i18n="editor.paletteSwap.apply">应用替换</span></button></div></details>
@@ -442,33 +578,20 @@
                 <details class="ed-card ed-fold"><summary data-i18n="levelsTitle">色阶调整</summary><canvas id="ed-hist" width="256" height="52"></canvas><small id="ed-lv-vals" data-i18n="editor.levels.initialValues">输入 0/1.00/255 · 输出 0/255</small><label><span data-i18n="editor.levels.inputBlack">输入黑点</span><input id="ed-lv-in-b" type="range" min="0" max="254" value="0"></label><label><span data-i18n="editor.levels.midtones">中间调</span><input id="ed-lv-gamma" type="range" min="0.2" max="4" step="0.05" value="1"></label><label><span data-i18n="editor.levels.inputWhite">输入白点</span><input id="ed-lv-in-w" type="range" min="1" max="255" value="255"></label><label><span data-i18n="editor.levels.outputBlack">输出黑点</span><input id="ed-lv-out-b" type="range" min="0" max="255" value="0"></label><label><span data-i18n="editor.levels.outputWhite">输出白点</span><input id="ed-lv-out-w" type="range" min="0" max="255" value="255"></label><div class="ed-row"><button id="ed-levels-reset" type="button" class="btn-sm" data-i18n="reset">重置</button><button id="ed-levels-apply" type="button" class="btn-sm" data-i18n="applyLevels">应用色阶</button></div></details>
                 <details class="ed-card ed-fold" id="ed-merge-card"><summary data-i18n="editor.mergeColors.title">相近色合并</summary><label><span data-i18n="editor.mergeColors.tolerance">容差阈值</span><input id="ed-merge-tol" type="range" min="1" max="96" value="18"></label><small id="ed-merge-stat" data-i18n="editor.mergeColors.previewHint">调整容差以预览颜色数</small><div class="ed-row"><button id="ed-merge-apply" type="button" class="btn-sm" data-i18n="editor.mergeColors.apply">合并相近色</button></div></details>
               </aside>
+                </div>
+              </dialog>
+            <aside class="wb-draw-module cw-model-dock-panel" id="wb-model-panel" hidden aria-label="模型与 UV" data-i18n-aria-label="editor.dock.modelPanel"></aside>
             <section class="wb-draw-module" id="wb-layers-panel">
-                <div class="wb-dock-tools" id="wb-dock-layer-tools">
-                  <div class="layer-ops">
-                    <button id="ed-layer-add" type="button" class="icon-btn sm" data-icon="plus" title="新建图层" aria-label="新建图层" data-i18n-title="editor.layer.add" data-i18n-aria-label="editor.layer.add"></button>
-                    <button id="ed-layer-dup" type="button" class="icon-btn sm" data-icon="copy" title="复制图层" aria-label="复制图层" data-i18n-title="editor.layer.duplicate" data-i18n-aria-label="editor.layer.duplicate"></button>
-                    <button id="ed-layer-up" type="button" class="icon-btn sm" data-icon="up" title="上移图层" aria-label="上移图层" data-i18n-title="editor.layer.moveUp" data-i18n-aria-label="editor.layer.moveUp"></button>
-                    <button id="ed-layer-down" type="button" class="icon-btn sm" data-icon="down" title="下移图层" aria-label="下移图层" data-i18n-title="editor.layer.moveDown" data-i18n-aria-label="editor.layer.moveDown"></button>
-                    <button id="ed-layer-merge" type="button" class="icon-btn sm" data-icon="merge" title="向下合并" aria-label="向下合并" data-i18n-title="editor.layer.mergeDown" data-i18n-aria-label="editor.layer.mergeDown"></button>
-                    <button id="ed-layer-del" type="button" class="icon-btn sm" data-icon="trash" title="删除图层" aria-label="删除图层" data-i18n-title="editor.layer.delete" data-i18n-aria-label="editor.layer.delete"></button>
-                  </div>
-                  <label class="inline-ctrl"><span data-i18n="editor.layer.opacity">不透明度</span><input id="ed-layer-opacity" type="range" min="0" max="100" value="100"><strong id="ed-layer-opacity-val">100%</strong></label>
-                  <button id="ed-layer-group" type="button" data-i18n="editor.layer.newGroup">新建组</button><button id="ed-layer-lock" type="button" aria-pressed="false" data-i18n="editor.layer.lock">锁定</button><button id="ed-layer-reference" type="button" aria-pressed="false" data-i18n="editor.layer.reference">参考层</button>
-                  <select id="ed-layer-blend" aria-label="图层混合模式" data-i18n-aria-label="editor.layer.blendMode"><option value="normal" data-i18n="editor.blend.normal">正常</option><option value="multiply" data-i18n="editor.blend.multiply">正片叠底</option><option value="screen" data-i18n="editor.blend.screen">滤色</option><option value="overlay" data-i18n="editor.compare.overlay">叠加</option><option value="soft-light" data-i18n="editor.blend.softLight">柔光</option><option value="darken" data-i18n="editor.blend.darken">变暗</option><option value="lighten" data-i18n="editor.blend.lighten">变亮</option><option value="difference" data-i18n="editor.blend.difference">差值</option></select>
-                  <div class="rail-sep-v"></div>
-                  <div class="anim-ops">
-                    <button id="ed-anim-play" type="button" class="icon-btn sm" data-icon="play" title="播放/暂停动图" aria-label="播放动图" data-i18n-title="editor.animation.togglePlay" data-i18n-aria-label="editor.animation.play"></button>
-                    <button id="ed-anim-onion" type="button" class="icon-btn sm" data-icon="onion" aria-pressed="false" title="洋葱皮（显示上一帧轮廓）" aria-label="洋葱皮" data-i18n-title="editor.animation.onionSkinHint" data-i18n-aria-label="editor.animation.onionSkin"></button>
-                    <button id="ed-anim-add" type="button" class="btn-sm" title="新增动图帧" data-i18n-title="editor.animation.addFrame" data-i18n="editor.animation.addFrameButton">+ 帧</button>
-                    <button id="ed-anim-dup" type="button" class="btn-sm" title="复制当前帧" data-i18n-title="editor.animation.duplicateCurrentFrame" data-i18n="editor.animation.duplicateFrame">复制帧</button>
-                    <button id="ed-anim-del" type="button" class="btn-sm" title="删除当前帧" data-i18n-title="editor.animation.deleteCurrentFrame" data-i18n="editor.animation.deleteFrame">删帧</button>
-                    <button id="ed-anim-link-copy" type="button" data-i18n="editor.animation.linkCopy">链接复制帧</button><button id="ed-anim-link-cel" type="button" data-i18n="editor.animation.linkPreviousCel">链接上一帧 Cel</button><button id="ed-anim-unlink" type="button" data-i18n="editor.animation.unlink">解除链接</button>
-                    <label class="inline-ctrl" title="每帧持续时间（MC tick，20 tick = 1秒）" data-i18n-title="editor.animation.frameDurationHint"><span data-i18n="editor.animation.interval">间隔</span><input id="ed-anim-ft" type="number" min="1" max="120" value="4">t</label>
-                    <label class="inline-ctrl"><span data-i18n="editor.animation.duration">时长</span><input id="ed-anim-ms" type="number" min="1" max="65535" value="200">ms</label>
-                    <label class="inline-ctrl"><span data-i18n="editor.animation.before">前</span><input id="ed-onion-prev" type="number" min="1" max="3" value="1"></label><label class="inline-ctrl"><span data-i18n="editor.animation.after">后</span><input id="ed-onion-next" type="number" min="1" max="3" value="1"></label>
-                    <select id="ed-tag" aria-label="播放标签" data-i18n-aria-label="editor.animation.playbackTag"></select>
-                    <details class="ed-tag-tools"><summary data-i18n="editor.animation.manageTags">管理标签</summary><div><input id="ed-tag-name" placeholder="标签名称" aria-label="标签名称" data-i18n-placeholder="editor.animation.tagName" data-i18n-aria-label="editor.animation.tagName"><label><span data-i18n="editor.animation.from">从</span><input id="ed-tag-start" type="number" min="1" value="1"></label><label><span data-i18n="editor.animation.to">到</span><input id="ed-tag-end" type="number" min="1" value="1"></label><select id="ed-tag-direction" aria-label="播放方向" data-i18n-aria-label="editor.animation.playbackDirection"><option value="forward" data-i18n="editor.animation.forward">正向</option><option value="reverse" data-i18n="editor.animation.reverse">反向</option><option value="pingpong" data-i18n="editor.animation.pingPong">往返</option></select><button id="ed-tag-add" type="button" data-i18n="editor.animation.addTag">新增</button><button id="ed-tag-delete" type="button" data-i18n="resource.delete">删除</button></div></details>
-                  </div>
+                <div class="wb-dock-tools wb-layer-compact-bar" id="wb-dock-layer-tools">
+                  <button id="ed-layer-add" type="button" class="icon-btn xs" data-icon="plus" title="新建图层" aria-label="新建图层" data-i18n-title="editor.layer.add" data-i18n-aria-label="editor.layer.add"></button>
+                  <button id="ed-anim-add" type="button" class="btn-xs" title="新增动图帧" data-i18n-title="editor.animation.addFrame" data-i18n="editor.animation.addFrameButton">+ 帧</button>
+                  <button id="ed-anim-play" type="button" class="icon-btn xs" data-icon="play" title="播放/暂停动图" aria-label="播放动图" data-i18n-title="editor.animation.togglePlay" data-i18n-aria-label="editor.animation.play"></button>
+                  <span class="layer-bar-sep"></span>
+                  <select id="ed-layer-blend" class="layer-blend-compact" aria-label="图层混合模式" data-i18n-aria-label="editor.layer.blendMode"><option value="normal" data-i18n="editor.blend.normal">正常</option><option value="multiply" data-i18n="editor.blend.multiply">正片叠底</option><option value="screen" data-i18n="editor.blend.screen">滤色</option><option value="overlay" data-i18n="editor.compare.overlay">叠加</option><option value="soft-light" data-i18n="editor.blend.softLight">柔光</option><option value="darken" data-i18n="editor.blend.darken">变暗</option><option value="lighten" data-i18n="editor.blend.lighten">变亮</option><option value="difference" data-i18n="editor.blend.difference">差值</option></select>
+                  <label class="inline-ctrl layer-opacity-compact" title="不透明度" data-i18n-title="editor.layer.opacity"><input id="ed-layer-opacity" type="range" min="0" max="100" value="100"><strong id="ed-layer-opacity-val">100%</strong></label>
+                  <button id="ed-onion-popover-btn" type="button" class="icon-btn xs" data-icon="onion" aria-expanded="false" aria-haspopup="true" title="洋葱皮设置" aria-label="洋葱皮设置" data-i18n-title="editor.animation.onionSettings" data-i18n-aria-label="editor.animation.onionSettings"></button>
+                  <button id="ed-tags-popover-btn" type="button" class="btn-xs" aria-expanded="false" aria-haspopup="true" title="播放标签" data-i18n-title="editor.animation.tagSettings" data-i18n="editor.animation.tagSettings">播放标签</button>
+                  <button id="ed-layer-more-btn" type="button" class="icon-btn xs layer-more-btn" aria-expanded="false" aria-haspopup="menu" title="更多操作" aria-label="更多操作" data-i18n-title="editor.layer.moreActions" data-i18n-aria-label="editor.layer.moreActions">⋯</button>
                 </div>
               <div id="wb-dock-layers" class="wb-dock-pane wb-dock-layers-grid">
                 <div id="ed-layers" class="layer-list" role="listbox" aria-label="图层列表" data-i18n-aria-label="editor.layer.list"></div>
@@ -797,7 +920,7 @@
           <header class="mclang-header">
             <div class="mclang-title-group">
               <span class="mclang-hero-ico" data-icon="toolbox" aria-hidden="true"></span>
-              <div><div class="mclang-heading-row"><h2 data-i18n="nav.tools">工具箱</h2></div><p class="mclang-status" data-i18n="tool.batchHint"></p></div>
+              <div class="mclang-heading-row"><h2 data-i18n="nav.tools">工具中心</h2></div>
             </div>
             <div class="tools-dir-bar mclang-top-actions">
               <input id="tool-target-dir" type="text" placeholder="目标目录（默认当前项目目录）" aria-label="目标目录" data-i18n-placeholder="tool.targetDirectoryHint" data-i18n-aria-label="tool.targetDirectory">
@@ -805,6 +928,14 @@
               <label class="ed-check"><input id="tool-recursive" type="checkbox" checked><span data-i18n="tool.includeSubdirectories">含子目录</span></label>
             </div>
           </header>
+          <div class="workbench-tool-center" role="group" data-i18n-aria-label="nav.tools">
+            <button id="open-pack-conversion" type="button" data-i18n="stage4.pack"></button>
+            <button id="open-model-conversion" type="button" data-i18n="stage4.model"></button>
+            <button id="open-resource-relations" type="button" data-i18n="graph.title"></button>
+            <button id="open-rule-editor" type="button" data-i18n="graph.rules"></button>
+            <button id="open-version-sources" type="button" data-i18n="graph.versionSources"></button>
+            <button id="open-tool-notes" type="button" data-i18n="projectNotes.title"></button>
+          </div>
           <div class="tools-head">
             <nav class="switch" aria-label="工具分类" data-i18n-aria-label="tool.categories">
               <button id="tool-tab-rename" type="button" aria-pressed="true" data-i18n="tool.rename.tab">批量重命名</button>
@@ -866,10 +997,17 @@
       <div id="drop-overlay" hidden><div data-i18n="dropHint">松开以导入资源包 ZIP 或文件夹</div></div>
       <section id="problem" hidden role="alertdialog" aria-labelledby="error-title" aria-describedby="error-summary" tabindex="-1"><h2 id="error-title" class="dialog-choice-title" data-i18n="dialog.error.incomplete">操作未完成</h2><p id="error-summary" class="dialog-choice-message"></p><pre id="reason" hidden></pre><div class="dialog-choice-actions"><button id="copy" data-i18n="dialog.error.copyDiagnostics">复制诊断</button><button id="retry-location" hidden data-i18n="dialog.error.chooseLocationAgain">重新选择位置</button><button id="error-log" data-i18n="dialog.error.viewLogs">查看日志</button><button id="dismiss" data-i18n="close">关闭</button></div></section>
       <p id="notice" role="status"></p>
+      <section id="settings-screen" class="aux-screen" aria-labelledby="settings-heading" hidden>
+        <header class="dialog-head"><h2 id="settings-heading" data-i18n="settings"></h2><button type="button" id="settings-back" data-i18n="graph.back"></button></header>
+        <p id="settings-download-message" role="status" class="muted-hint"></p>
+      </section>
     </main>
 
     <footer class="app-statusbar">
-      <span id="status-hint" class="status-hint" data-i18n="status.editorReady">就绪 · B 画笔 · E 橡皮 · I 吸管 · G 填充 · M 选区 · X 互换色 · Space 平移</span>
+      <div class="status-left">
+        <span id="status-hint" class="status-hint" data-i18n="status.editorReady">就绪 · B 画笔 · E 橡皮 · I 吸管 · G 填充 · M 选区 · X 互换色 · Space 平移</span>
+        <span id="creator-status-metrics" class="status-metrics" hidden></span>
+      </div>
       <div class="status-right">
         <span id="bg-cache-pill" class="bg-cache-pill" hidden></span>
         <button id="about" type="button" class="status-btn"><span data-i18n="about">关于</span> <span id="app-version"></span></button>
@@ -880,6 +1018,10 @@
 
 <dialog id="panel" class="wb-dialog" data-variant="work" aria-labelledby="panel-title"><div class="dialog-head"><h2 id="panel-title"></h2><button id="panel-close" type="button" data-i18n="close">关闭</button></div><div class="dialog-body dialog-body--compact"><div id="panel-body"></div>
 <section id="about-release" aria-labelledby="about-release-title" hidden>
+  <div id="about-ack" class="about-ack" aria-labelledby="about-ack-title">
+    <h4 id="about-ack-title" data-i18n="dialog.about.ackTitle">开源致谢与声明</h4>
+    <p data-i18n="dialog.about.cubebricksBody"></p>
+  </div>
   <header class="about-release-heading"><h3 id="about-release-title" data-i18n="dialog.about.releaseTitle"></h3><span id="about-release-version" class="badge" hidden></span><time id="about-release-date" class="badge" hidden></time></header>
   <div id="about-release-notes" tabindex="0" role="region" aria-labelledby="about-release-title"></div>
   <p id="about-release-empty" class="muted-note" data-i18n="dialog.about.releaseEmpty" hidden></p>
@@ -888,8 +1030,55 @@
 <section id="appearance"><h2 data-i18n="appearance">外观与语言</h2><label><span data-i18n="themeLabel">界面主题</span><div class="inline-row"><select id="settings-theme"><option value="system" data-i18n="themeSystem">跟随系统</option><option value="light" data-i18n="themeLight">浅色</option><option value="dark" data-i18n="themeDark">深色</option></select><button id="open-themes-dir" type="button" class="btn-sm" data-i18n="settings.openThemeFolder">打开主题目录</button></div></label><label><span data-i18n="languageLabel">界面语言</span><div class="inline-row"><select id="settings-locale"><option value="zh-CN" data-i18n="langZh">简体中文</option><option value="en-US">English</option></select><button id="open-locales-dir" type="button" class="btn-sm" data-i18n="openLocalesDir">打开语言目录</button></div></label>
 <details id="locale-download"><summary data-i18n="settings.locale.getMore">获取更多语言</summary><div><label><span data-i18n="settings.locale.primaryUrl">主源基址</span><input id="locale-primary" type="url" placeholder="HTTPS 地址" data-i18n-placeholder="settings.httpsAddress"></label><label><span data-i18n="settings.locale.mirrorUrls">镜像基址（每行一个）</span><textarea id="locale-mirrors" rows="2"></textarea></label><div class="inline-row"><button id="locale-source-save" type="button" data-i18n="settings.locale.saveSources">保存翻译源</button><button id="locale-check" type="button" data-i18n="settings.locale.checkList">检查语言列表</button></div><p id="locale-status" role="status" data-i18n="settings.locale.noSource">未配置翻译源</p><ul id="locale-catalog"></ul></div></details>
 <label><span data-i18n="settings.iconAssets">图标资源</span><div class="inline-row"><button id="open-icons-dir" type="button" class="btn-sm" data-i18n="settings.openIconFolder">打开图标目录</button></div></label><label id="motion-setting"><span data-i18n="motionLabel">界面动效</span><input type="checkbox" role="switch" id="motion"></label></section>
-<section id="clients" hidden><h2 data-i18n="versionManage">版本管理</h2><div class="actions"><button id="show-available" data-i18n="available">可下载</button><button id="show-cached" data-i18n="downloaded">已下载</button></div><div id="available-tools"><div class="client-filters"><input id="client-search" type="search" aria-label="搜索正式版" placeholder="搜索版本号" data-i18n-placeholder="searchVersion" data-i18n-aria-label="settings.searchReleases"><button type="button" id="client-family" aria-label="大版本" data-i18n-aria-label="project.versionFamilies"></button><button id="reload-clients" data-i18n="refresh">刷新</button></div><p id="client-catalog" role="status"></p></div><div id="available-list"></div><div id="cached-list" hidden></div></section>
-<section id="download-settings" hidden><h2 data-i18n="downloadSource">下载源</h2><label><span data-i18n="settings.clientSource">客户端下载源</span><select id="download-source"><option value="&#23448;&#26041;" data-i18n="settings.officialSource">官方</option><option>BMCLAPI</option><option value="&#33258;&#23450;&#20041;" data-i18n="editor.mirror.custom">自定义</option></select></label><label id="custom-label" hidden><span data-i18n="settings.urlTemplate">HTTPS 地址模板</span><input id="custom-source" type="url" placeholder="https://example.org/{path}"></label><p id="source-hint" class="muted-hint" data-i18n="settings.sourceHint">切换下载源后立即生效；自定义地址在输入完成（回车或失焦）时自动保存。</p></section>
+<section id="clients" hidden><h2 data-i18n="versionManage">版本管理</h2>
+  <div class="actions client-editions" role="group" data-i18n-aria-label="graph.versionSources">
+    <button type="button" data-settings-source-edition="java" aria-pressed="true" data-i18n="model.edition.java">Java 版</button>
+    <button type="button" data-settings-source-edition="bedrock" aria-pressed="false" data-i18n="model.edition.bedrock">基岩版</button>
+    <button type="button" data-settings-source-edition="netease" aria-pressed="false" data-i18n="graph.edition.netease">网易基岩版</button>
+  </div>
+  <div class="actions client-tabs"><button id="show-available" type="button" aria-pressed="true" data-i18n="available">可下载</button><button id="show-cached" type="button" aria-pressed="false" data-i18n="downloaded">已下载</button><button id="configure-netease-btn" type="button" hidden data-i18n="graph.versionSources">配置网易基岩版本</button></div><div id="available-tools"><div class="client-filters"><input id="client-search" type="search" aria-label="搜索版本" placeholder="搜索版本号" data-i18n-placeholder="searchVersion" data-i18n-aria-label="settings.searchReleases"><select id="client-channel" aria-label="发布通道" data-i18n-aria-label="graph.channelLabel"></select><button type="button" id="client-family" aria-label="大版本" data-i18n-aria-label="project.versionFamilies"></button><button id="reload-clients" type="button" data-i18n="refresh">刷新</button></div><p id="client-catalog" role="status"></p></div><div id="available-list"></div><div id="cached-list" hidden></div>
+</section>
+<section id="download-settings" hidden>
+  <h2 data-i18n="downloadSource">下载源</h2>
+  <div class="source-channel-grid">
+    <div class="source-channel-card">
+      <div class="source-channel-head"><strong data-i18n="creator.edition.java">Java 版</strong><span class="channel-badge" data-channel="release">Mojang / BMCLAPI</span></div>
+      <label><span data-i18n="settings.clientSource">客户端下载源</span>
+        <select id="download-source">
+          <option value="auto" data-i18n="settings.source.autoJava">自动回退（BMCLAPI → 官方）</option>
+          <option value="official" data-i18n="settings.officialSource">官方</option>
+          <option value="bmclapi">BMCLAPI</option>
+          <option value="custom" data-i18n="editor.mirror.custom">自定义</option>
+        </select>
+      </label>
+      <label id="custom-label" hidden><span data-i18n="settings.urlTemplate">HTTPS 地址模板</span><input id="custom-source" type="url" placeholder="https://example.org/{path}"></label>
+    </div>
+    <div class="source-channel-card">
+      <div class="source-channel-head"><strong data-i18n="creator.edition.bedrock">基岩版</strong><span class="channel-badge" data-channel="rc">bedrock-samples</span></div>
+      <label><span data-i18n="settings.source.bedrockLabel">基岩样本包渠道</span>
+        <select id="bedrock-download-source">
+          <option value="auto" data-i18n="settings.source.autoBedrock">自动回退（官方 → 国内镜像）</option>
+          <option value="official" data-i18n="settings.source.githubOfficial">GitHub 官方</option>
+          <option value="ghfast" data-i18n="settings.source.ghfast">ghfast.top 国内加速</option>
+          <option value="ghproxy" data-i18n="settings.source.ghproxy">gh-proxy.com 国内加速</option>
+          <option value="custom" data-i18n="editor.mirror.custom">自定义</option>
+        </select>
+      </label>
+      <label id="bedrock-custom-label" hidden><span data-i18n="settings.source.bedrockCustom">自定义加速前缀或模板</span><input id="bedrock-custom-source" type="url" placeholder="https://ghfast.top/"></label>
+    </div>
+    <div class="source-channel-card">
+      <div class="source-channel-head"><strong data-i18n="creator.edition.netease">网易基岩版</strong><span class="channel-badge" data-channel="netease">MC Studio / ModSDK</span></div>
+      <p class="muted-hint" data-i18n="settings.source.neteaseDesc">网易原版包由官方 MC Studio / ModSDK (mc.163.com/dev/) 分发，无公开直连清单；基包沿用上方基岩版渠道，并支持附加本地或自定义增量包。</p>
+      <label><span data-i18n="settings.source.neteaseMirror">自定义增量源地址（可选）</span><input id="netease-mirror-source" type="url" placeholder="https://example.org/netease-delta.zip"></label>
+    </div>
+  </div>
+  <div class="actions source-probe-bar">
+    <button id="probe-sources-btn" type="button" class="btn-sm" data-i18n="settings.source.probeBtn">检测各渠道延迟</button>
+    <button id="clear-preview-cache-btn" type="button" class="btn-sm" data-i18n="settings.cache.clearPreview">清理预览缩略图缓存</button>
+    <span id="source-probe-result" class="muted-hint"></span>
+  </div>
+  <p id="source-hint" class="muted-hint" data-i18n="settings.sourceHint">切换下载源后立即生效；自定义地址在输入完成（回车或失焦）时自动保存。</p>
+</section>
 </div></div><div id="job-list" hidden></div><p id="download-message" role="status"></p></div></dialog>
 
 <dialog id="compare-dialog" class="wb-dialog" data-variant="work" aria-labelledby="cmp-title">
@@ -958,6 +1147,71 @@
     </div>
   </form>
 </dialog>
+
+<dialog id="creator-new-dialog" class="wb-dialog" data-variant="work" aria-labelledby="creator-new-title" closedby="any">
+  <div class="dialog-head">
+    <h2 id="creator-new-title" data-i18n="creator.hub.presetsTitle">模板库</h2>
+    <button id="creator-new-cancel" type="button" data-i18n="close">关闭</button>
+  </div>
+  <div class="dialog-body">
+    <div id="creator-template-page">
+      <section class="cw-new-section">
+        <div class="cw-template-filters">
+          <input id="creator-preset-search" type="search" autofocus data-i18n-placeholder="creator.hub.search" data-i18n-aria-label="creator.hub.search">
+        <div class="cw-edition-tabs">
+          <button type="button" data-creator-edition="java" aria-pressed="true" data-i18n="model.edition.java">Java 版</button>
+          <button type="button" data-creator-edition="bedrock" aria-pressed="false" data-i18n="model.edition.bedrock">基岩版</button>
+          <button type="button" data-creator-edition="netease" aria-pressed="false" data-i18n="graph.edition.netease">网易基岩版</button>
+        </div>
+          <select id="creator-template-version-filter" data-i18n-aria-label="creator.template.version"></select>
+        </div>
+        <div class="cw-template-filters">
+          <div id="creator-template-kind-filter" class="cw-edition-tabs" role="group" data-i18n-aria-label="creator.template.category">
+            <button type="button" data-kind="" data-i18n="creator.template.allKinds"></button>
+            <button type="button" data-kind="entity" data-i18n="creator.preset.cat.entity"></button>
+            <button type="button" data-kind="block" data-i18n="creator.preset.cat.block"></button>
+            <button type="button" data-kind="item" data-i18n="creator.preset.cat.item"></button>
+            <button type="button" data-kind="skin" data-i18n="creator.preset.cat.skin"></button>
+          </div>
+          <output id="creator-template-count" aria-live="polite"></output>
+        </div>
+        <div id="creator-template-sources" class="cw-template-filters"></div>
+        <div id="creator-preset-grid"></div>
+      </section>
+      <section class="cw-new-section cw-template-detail">
+        <div id="creator-template-heading" class="dialog-head-main" hidden><strong id="creator-template-family-name"></strong><span id="creator-template-version-badge" class="badge"></span></div>
+        <div id="creator-template-viewport"></div>
+        <div class="cw-template-view-options">
+          <label><input id="creator-template-outer" type="checkbox" checked><span data-i18n="creator.template.outerLayer">外皮</span></label>
+          <label><input id="creator-template-spin" type="checkbox"><span data-i18n="creator.template.spin">自动旋转</span></label>
+        </div>
+        <div id="creator-template-settings"></div>
+        <button id="creator-template-create" class="primary" type="button" data-i18n="creator.template.create" disabled>带纹理创建</button>
+        <div id="creator-template-status" role="status" hidden></div>
+      </section>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="creator-model-dialog" class="wb-dialog" data-variant="form" aria-labelledby="creator-model-title" closedby="any">
+  <div class="dialog-head">
+    <h2 id="creator-model-title" data-i18n="creator.hub.dialogTitle">新建 / 打开模型与贴图</h2>
+    <button type="button" data-creator-model-close data-i18n="close">关闭</button>
+  </div>
+  <div class="dialog-body cw-new-section">
+    <h3 data-i18n="creator.hub.blankTitle">新建空白</h3>
+    <div id="creator-new-actions"></div>
+    <h3 data-i18n="creator.hub.openExisting">打开文件 / 项目</h3>
+    <div id="creator-open-actions"></div>
+  </div>
+  <div class="dialog-foot">
+    <button type="button" data-creator-model-close data-i18n="dialog.cancel">取消</button>
+  </div>
+</dialog>
+<div id="creator-add-menu" popover="auto">
+  <button type="button" id="creator-add-model" data-i18n="creator.hub.newModel">新建模型 / 贴图</button>
+  <button type="button" id="creator-add-template" data-i18n="creator.hub.presetsTitle">模板库</button>
+</div>
 
 <dialog id="sprite-size-dialog" class="wb-dialog" data-variant="form" aria-labelledby="ss-title">
   <div class="dialog-head"><h2 id="ss-title" data-i18n="keybind.size.sprite">精灵尺寸</h2><button id="ss-close" type="button" data-i18n="close"></button></div>
@@ -1188,6 +1442,18 @@
 <dialog id="new-texture-dialog" class="wb-dialog" data-variant="form" aria-labelledby="nt-title">
   <div class="dialog-head"><h2 id="nt-title" data-i18n="keybind.file.new">新建贴图</h2><button id="nt-close" type="button" data-i18n="close">关闭</button></div>
   <div class="dialog-body">
+    <div id="nt-source-options" class="size-section">
+      <label><span data-i18n="projectNotes.newTextureMode">新建来源</span><select id="nt-mode"><option value="blank" data-i18n="projectNotes.blank">空白</option><option value="template" data-i18n="projectNotes.template">模板</option></select></label>
+      <div id="nt-template-controls" hidden>
+        <button id="nt-template-pick" type="button" data-i18n="projectNotes.templateSource">选择 ZIP / JAR</button>
+        <select id="nt-template-root" data-i18n-aria-label="resource.root" hidden></select>
+        <select id="nt-template-key" data-i18n-aria-label="projectNotes.templateTexture"></select>
+        <select id="nt-template-scale" data-i18n-aria-label="projectNotes.templateScale"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="custom" data-i18n="projectNotes.customScale">自定义</option></select>
+        <input id="nt-template-custom" type="number" min="0.01" step="any" value="1" data-i18n-aria-label="projectNotes.customScale" hidden>
+        <select id="nt-template-sampling" data-i18n-aria-label="projectNotes.templateSampling"><option value="nearest" data-i18n="projectNotes.nearest">最近邻</option><option value="bilinear" data-i18n="projectNotes.bilinear">双线性</option></select>
+        <output id="nt-template-size" aria-live="polite"></output>
+      </div>
+    </div>
     <div class="size-section nt-path">
       <div class="size-sec-title" data-i18n="dialog.texture.savePath">保存路径</div>
       <div class="size-row"><label><span data-i18n="resource.namespace">命名空间</span><input id="nt-ns" type="text" list="nt-ns-list" value="minecraft" placeholder="minecraft"></label><datalist id="nt-ns-list"></datalist></div>
@@ -1195,7 +1461,7 @@
       <div class="size-row"><label><span data-i18n="dialog.texture.filename">文件名</span><input id="nt-name" type="text" placeholder="例如 my_sword.png" data-i18n-placeholder="dialog.texture.filenameExample"></label></div>
       <div id="nt-preview" class="nt-preview">assets/minecraft/textures/item/new_texture.png</div>
     </div>
-    <div class="size-section">
+    <div id="nt-blank-size" class="size-section">
       <div class="size-sec-title" data-i18n="keybind.size.canvas">画布尺寸</div>
       <div class="size-row">
         <label><span data-i18n="editor.mirror.width">宽</span><div class="unit-input"><input id="nt-w" type="number" min="1" max="4096" value="16"><span>px</span></div></label>
@@ -1209,7 +1475,7 @@
         <button type="button" class="btn-sm" data-nt-size="256">256×256</button>
       </div>
     </div>
-    <div class="size-section">
+    <div id="nt-blank-background" class="size-section">
       <div class="size-sec-title" data-i18n="dialog.texture.initialBackground">初始背景</div>
       <div class="mir-scope-row">
         <label class="pop-radio"><input type="radio" name="nt-bg" value="transparent" checked><span data-i18n="dialog.texture.transparent">透明</span></label>
@@ -1306,6 +1572,12 @@
 <dialog id="template-settings-dialog" class="wb-dialog" data-variant="form" aria-labelledby="template-settings-title">
   <div class="dialog-head"><h2 id="template-settings-title" data-i18n="resource.templateSettings"></h2><button type="button" id="template-settings-close" data-dialog-cancel="template-settings-cancel" data-i18n="close">关闭</button></div>
   <div class="dialog-body">
+    <div><span data-i18n="resource.templateTargetVersion"></span> <output id="template-settings-target" class="badge"></output></div>
+    <div class="actions">
+      <span id="template-official-label" data-i18n="resource.templateOfficialVersion"></span>
+      <button type="button" id="template-official-version" aria-labelledby="template-official-label template-official-version"></button>
+      <button type="button" id="template-official-reset" data-i18n="resource.templateFollowProject"></button>
+    </div>
     <label class="stack-field"><span data-i18n="resource.templateMode"></span><select id="template-settings-mode">
       <option value="missing" data-i18n="resource.browserTemplate"></option>
       <option value="full" data-i18n="resource.browserTemplateFull"></option>
@@ -1347,7 +1619,215 @@
     <button type="button" id="pi-copy-apply" class="primary" data-i18n="packInfo.copyApply" disabled></button>
   </div>
 </dialog>
+<div id="ed-layer-ctx-menu" class="ui-menu ed-ctx-menu" role="menu" aria-label="图层操作" data-i18n-aria-label="editor.layer.contextMenu" hidden>
+  <button id="ed-layer-add-child" type="button" role="menuitem" data-i18n="editor.layer.addChild">新建子图层</button>
+  <button id="ed-layer-bounds" type="button" role="menuitem" data-i18n="editor.layer.toggleBounds">边界尺寸（防溢出）</button>
+  <button id="ed-layer-group" type="button" role="menuitem" data-i18n="editor.layer.newGroup">新建组</button>
+  <button id="ed-layer-dup" type="button" role="menuitem" data-i18n="editor.layer.duplicate">复制图层</button>
+  <div class="ed-ctx-sep" role="separator"></div>
+  <button id="ed-layer-up" type="button" role="menuitem" data-i18n="editor.layer.moveUp">上移图层</button>
+  <button id="ed-layer-down" type="button" role="menuitem" data-i18n="editor.layer.moveDown">下移图层</button>
+  <button id="ed-layer-merge" type="button" role="menuitem" data-i18n="editor.layer.mergeDown">向下合并</button>
+  <div class="ed-ctx-sep" role="separator"></div>
+  <button id="ed-layer-lock" type="button" role="menuitemcheckbox" aria-pressed="false" data-i18n="editor.layer.lock">锁定</button>
+  <button id="ed-layer-reference" type="button" role="menuitemcheckbox" aria-pressed="false" data-i18n="editor.layer.reference">参考层</button>
+  <div class="ed-ctx-sep" role="separator"></div>
+  <button id="ed-layer-del" type="button" role="menuitem" class="danger-item" data-i18n="editor.layer.delete">删除图层</button>
+</div>
+<div id="ed-frame-ctx-menu" class="ui-menu ed-ctx-menu" role="menu" aria-label="帧操作" data-i18n-aria-label="editor.animation.frameMenu" hidden>
+  <button id="ed-anim-add-ctx" type="button" role="menuitem" data-i18n="editor.animation.addFrame">新增动图帧</button>
+  <button id="ed-anim-dup" type="button" role="menuitem" data-i18n="editor.animation.duplicateFrame">复制帧</button>
+  <button id="ed-anim-link-copy" type="button" role="menuitem" data-i18n="editor.animation.linkCopy">链接复制帧</button>
+  <div class="ed-ctx-sep" role="separator"></div>
+  <div class="ed-ctx-inputs">
+    <label class="inline-ctrl" title="每帧持续时间（MC tick，20 tick = 1秒）" data-i18n-title="editor.animation.frameDurationHint"><span data-i18n="editor.animation.interval">间隔</span><input id="ed-anim-ft" type="number" min="1" max="120" value="4">t</label>
+    <label class="inline-ctrl"><span data-i18n="editor.animation.duration">时长</span><input id="ed-anim-ms" type="number" min="1" max="65535" value="200">ms</label>
+  </div>
+  <div class="ed-ctx-sep" role="separator"></div>
+  <button id="ed-anim-del" type="button" role="menuitem" class="danger-item" data-i18n="editor.animation.deleteFrame">删帧</button>
+</div>
+<div id="ed-cel-ctx-menu" class="ui-menu ed-ctx-menu" role="menu" aria-label="单元格操作" data-i18n-aria-label="editor.animation.celMenu" hidden>
+  <button id="ed-anim-link-cel" type="button" role="menuitem" data-i18n="editor.animation.linkPreviousCel">链接上一帧 Cel</button>
+  <button id="ed-anim-unlink" type="button" role="menuitem" data-i18n="editor.animation.unlink">解除链接</button>
+</div>
+<div id="ed-onion-popover" class="ui-menu ed-float-popover" hidden>
+  <div class="ed-popover-row">
+    <button id="ed-anim-onion" type="button" class="btn-xs" aria-pressed="false" title="洋葱皮（显示上一帧轮廓）" data-i18n-title="editor.animation.onionSkinHint" data-i18n="editor.animation.onionSkin">洋葱皮</button>
+  </div>
+  <div class="ed-popover-row">
+    <label class="inline-ctrl"><span data-i18n="editor.animation.before">前</span><input id="ed-onion-prev" type="number" min="1" max="3" value="1"></label>
+    <label class="inline-ctrl"><span data-i18n="editor.animation.after">后</span><input id="ed-onion-next" type="number" min="1" max="3" value="1"></label>
+  </div>
+</div>
+<div id="ed-tags-popover" class="ui-menu ed-float-popover ed-tags-popover" hidden>
+  <div class="ed-popover-row">
+    <select id="ed-tag" aria-label="播放标签" data-i18n-aria-label="editor.animation.playbackTag"></select>
+  </div>
+  <details class="ed-tag-tools" open><summary data-i18n="editor.animation.manageTags">管理标签</summary><div><input id="ed-tag-name" placeholder="标签名称" aria-label="标签名称" data-i18n-placeholder="editor.animation.tagName" data-i18n-aria-label="editor.animation.tagName"><label><span data-i18n="editor.animation.from">从</span><input id="ed-tag-start" type="number" min="1" value="1"></label><label><span data-i18n="editor.animation.to">到</span><input id="ed-tag-end" type="number" min="1" value="1"></label><select id="ed-tag-direction" aria-label="播放方向" data-i18n-aria-label="editor.animation.playbackDirection"><option value="forward" data-i18n="editor.animation.forward">正向</option><option value="reverse" data-i18n="editor.animation.reverse">反向</option><option value="pingpong" data-i18n="editor.animation.pingPong">往返</option></select><button id="ed-tag-add" type="button" data-i18n="editor.animation.addTag">新增</button><button id="ed-tag-delete" type="button" data-i18n="resource.delete">删除</button></div></details>
+</div>
 <script src="build/resize-handle.js"></script><script src="build/path-breadcrumb.js"></script><script src="build/directory-controls.js"></script>
-<script src="build/shared-controls.js"></script><script src="build/dock.js"></script><script src="build/page-layouts.js"></script><script src="build/resource-browser.js"></script>
+<section id="resource-relations" class="aux-screen" aria-labelledby="resource-relations-title" hidden>
+  <header class="dialog-head"><h2 id="resource-relations-title" data-i18n="graph.title"></h2><button type="button" data-graph-close data-i18n="graph.back"></button></header>
+  <div class="graph-content">
+    <div class="resource-relation-filters">
+      <input type="search" data-i18n-placeholder="graph.searchHint" data-i18n-aria-label="graph.searchHint">
+      <select data-graph-mode data-i18n-aria-label="graph.searchMode"></select>
+      <select data-graph-direction data-i18n-aria-label="graph.direction"><option value="both" data-i18n="graph.both"></option><option value="out" data-i18n="graph.out"></option><option value="in" data-i18n="graph.in"></option></select>
+      <label><span data-i18n="graph.depth"></span><input type="number" data-graph-depth min="0" max="12" value="2"></label>
+      <button type="button" data-graph-back data-i18n="graph.allNodes"></button>
+    </div>
+    <output data-graph-root></output>
+    <section data-graph-results></section>
+  </div>
+</section>
+<dialog id="version-source-center" class="wb-dialog stage4-dialog" data-variant="work" aria-labelledby="version-source-title">
+  <div class="dialog-head"><h2 id="version-source-title" data-i18n="graph.versionSources"></h2><button id="version-source-close" type="button" data-i18n="close"></button></div>
+  <div class="dialog-body">
+    <div class="resource-relation-filters">
+      <select id="version-source-edition" data-i18n-aria-label="stage4.edition"><option value="java">Java</option><option value="bedrock" data-i18n="stage4.bedrock"></option><option value="netease" data-i18n="graph.edition.netease"></option></select>
+      <select id="version-source-channel" data-i18n-aria-label="graph.channelFilter"></select>
+      <input id="version-source-search" type="search" data-i18n-placeholder="searchVersion" data-i18n-aria-label="searchVersion">
+      <select id="version-source-list" data-i18n-aria-label="graph.chooseVersion"></select>
+      <select id="version-source-root" hidden data-i18n-aria-label="creator.archive.root"></select>
+      <button id="version-source-download" type="button" data-i18n="graph.fetchVersion"></button>
+      <button id="version-source-refresh" type="button" data-i18n="refresh"></button>
+    </div>
+    <p id="version-source-status" role="status"></p>
+    <section id="version-source-netease" hidden>
+      <div class="resource-relation-filters">
+        <input id="version-source-netease-name" data-i18n-placeholder="graph.neteaseVersion" data-i18n-aria-label="graph.neteaseVersion">
+        <label><span data-i18n="graph.release"></span><select id="version-source-base"></select></label>
+        <label><span data-i18n="graph.preview"></span><select id="version-source-preview"></select></label>
+        <button id="version-source-add-layer" type="button" data-i18n="graph.addLayer"></button>
+        <button id="version-source-clear-layers" type="button" data-i18n="graph.clearLayers"></button>
+        <button id="version-source-save-netease" type="button" data-i18n="graph.saveNetease"></button>
+        <button id="version-source-compare" type="button" data-i18n="graph.compare"></button>
+      </div>
+      <label id="version-source-layer-root-field" hidden><span data-i18n="creator.archive.root"></span><select id="version-source-layer-root"></select></label>
+      <output id="version-source-layers"></output>
+      <div class="resource-relation-cards">
+        <section><h3 data-i18n="graph.firstDiff"></h3><div id="version-source-first-diff"></div></section>
+        <section><h3 data-i18n="graph.secondDiff"></h3><div id="version-source-second-diff"></div></section>
+      </div>
+    </section>
+  </div>
+</dialog>
+<dialog id="export-versions" class="wb-dialog" data-variant="form" aria-labelledby="export-versions-title">
+  <div class="dialog-head"><h2 id="export-versions-title" data-i18n="project.exportAction"></h2><button id="export-versions-close" type="button" data-i18n="close"></button></div>
+  <div class="dialog-body"><div id="export-editions" class="actions"></div><div id="export-version-list"></div></div>
+  <div class="dialog-foot"><button id="export-versions-confirm" type="button" class="primary" data-i18n="project.exportAction"></button></div>
+</dialog>
+<script src="build/shared-controls.js"></script><script src="build/dock.js"></script><script src="build/page-layouts.js"></script><script src="build/resource-relations.js"></script><script src="build/resource-browser.js"></script>
 <script src="build/mcmeta-timeline.js"></script><script src="build/mcmeta-preview.js"></script><script src="build/mcmeta-workspace.js"></script>
-<script src="build/i18n-format.js"></script><script src="build/i18n.js"></script><script src="build/dropdown.js"></script><script src="build/mc-format.js"></script><script src="build/format-code.js"></script><script src="build/editor/math.js"></script><script src="build/editor/blend.js"></script><script src="build/editor/filters.js"></script><script src="build/editor/selection.js"></script><script src="build/editor/ink.js"></script><script src="build/editor/tools.js"></script><script src="build/editor/preview.js"></script><script src="build/editor/transform.js"></script><script src="build/editor/timeline.js"></script><script src="build/editor/viewport.js"></script><script src="build/editor/document-guard.js"></script><script src="build/editor.js"></script><script src="build/app.js"></script></body></html>
+<script src="build/i18n-format.js"></script><script src="build/i18n.js"></script><script src="build/dropdown.js"></script><script src="build/mc-format.js"></script><script src="build/format-code.js"></script><script src="build/editor/math.js"></script><script src="build/editor/blend.js"></script><script src="build/editor/filters.js"></script><script src="build/editor/selection.js"></script><script src="build/editor/ink.js"></script><script src="build/editor/tools.js"></script><script src="build/editor/preview.js"></script><script src="build/editor/transform.js"></script><script src="build/editor/timeline.js"></script><script src="build/editor/viewport.js"></script><script src="build/editor/document-guard.js"></script>
+<script src="build/editor/model-math.js"></script><script src="build/editor/model-core.js"></script><script src="build/editor/model-render.js"></script>
+<dialog id="project-notes-drawer" class="wb-dialog" data-variant="work" aria-labelledby="project-notes-title">
+  <div class="dialog-head"><h2 id="project-notes-title" data-i18n="projectNotes.title">项目备忘录</h2><button id="project-notes-close" type="button" data-i18n="close">关闭</button></div>
+  <div class="dialog-body"><p role="status"></p><div class="project-notes-content"></div></div>
+  <div class="dialog-foot"><button type="button" class="primary" data-notes-add data-i18n="projectNotes.add">新增笔记</button></div>
+</dialog>
+<dialog id="pack-conversion" class="wb-dialog stage4-dialog" data-variant="work" aria-labelledby="pack-conversion-title">
+  <div class="dialog-head"><h2 id="pack-conversion-title" data-i18n="stage4.pack"></h2><button type="button" data-stage4-close data-i18n="close"></button></div>
+  <div class="dialog-body">
+    <div class="stage4-actions">
+      <button id="pc-pick-source" type="button" data-i18n="stage4.pickPack"></button>
+      <button id="pc-pick-directory" type="button" data-i18n="tool.selectDirectory"></button>
+      <button id="pc-use-variant" type="button" data-i18n="stage4.useVariant"></button>
+      <select id="pc-variant" multiple data-i18n-aria-label="stage4.useVariant"></select>
+      <button id="pc-reopen" type="button" data-i18n="stage4.reopenDraft"></button>
+      <output id="pc-source"></output>
+    </div>
+    <fieldset class="stage4-fields">
+      <label><span data-i18n="stage4.edition"></span><select id="pc-edition"><option value="bedrock" data-i18n="stage4.bedrock"></option><option value="netease" data-i18n="stage4.netease"></option></select></label>
+      <label><span data-i18n="stage4.version"></span><input id="pc-version"><button type="button" id="pc-version-picker" data-i18n="graph.chooseVersion"></button></label>
+      <label><span data-i18n="stage4.sourceVersion"></span><input id="pc-source-version"><button type="button" id="pc-source-version-picker" data-i18n="graph.chooseVersion"></button></label>
+      <label><span data-i18n="stage4.sourceRoot"></span><input id="pc-source-root"></label>
+      <label><span data-i18n="stage4.scope"></span><input id="pc-scope"></label>
+      <label><span data-i18n="stage4.packName"></span><input id="pc-name"></label>
+      <label><span data-i18n="stage4.manifestVersion"></span><input id="pc-manifest-version"></label>
+      <label><span data-i18n="stage4.engineVersion"></span><input id="pc-engine-version"></label>
+      <label><span data-i18n="stage4.headerUuid"></span><input id="pc-header-uuid"></label>
+      <label><span data-i18n="stage4.moduleUuid"></span><input id="pc-module-uuid"></label>
+    </fieldset>
+    <div class="stage4-actions">
+      <label id="pc-base-version-field" hidden><span data-i18n="stage4.baseVersion"></span><input id="pc-base-version"><button type="button" id="pc-base-version-picker" data-i18n="graph.chooseVersion"></button></label>
+      <label><span data-i18n="stage4.baselineRoot"></span><input id="pc-baseline-root"></label>
+      <button id="pc-baseline" type="button" data-i18n="stage4.pickBaseline"></button>
+      <output id="pc-baseline-label"></output>
+    </div>
+    <section id="pc-netease-layers" hidden>
+      <div class="stage4-fields">
+        <label><span data-i18n="stage4.layerKind"></span><select id="pc-layer-kind"><option value="patch" data-i18n="stage4.patchLayer"></option><option value="full" data-i18n="stage4.fullLayer"></option></select></label>
+        <label><span data-i18n="stage4.baselineRoot"></span><input id="pc-layer-root"></label>
+        <label><span data-i18n="stage4.layerDelete"></span><input id="pc-layer-delete"></label>
+        <label><input id="pc-layer-complete" type="checkbox"><span data-i18n="stage4.completeLayer"></span></label>
+      </div>
+      <button id="pc-layer-pick" type="button" data-i18n="stage4.pickLayer"></button>
+      <ol id="pc-layer-list"></ol>
+    </section>
+    <div id="pc-overrides"></div>
+    <section id="pc-preview" aria-live="polite"></section>
+    <label id="pc-review-warning" hidden><input id="pc-accept-review" type="checkbox"><span data-i18n="stage4.acceptLoss"></span></label>
+  </div>
+  <div class="dialog-foot">
+    <output id="pc-status" role="status"></output>
+    <button id="pc-plan" type="button" class="primary" data-i18n="stage4.preview"></button>
+    <button id="pc-save-draft" type="button" disabled data-i18n="stage4.saveDraft"></button>
+    <button id="pc-export-pack" type="button" disabled data-i18n="stage4.exportPack"></button>
+    <button id="pc-export-report" type="button" disabled data-i18n="stage4.exportReport"></button>
+  </div>
+</dialog>
+<dialog id="model-conversion" class="wb-dialog stage4-dialog" data-variant="work" aria-labelledby="model-conversion-title">
+  <div class="dialog-head"><h2 id="model-conversion-title" data-i18n="stage4.model"></h2><button type="button" data-stage4-close data-i18n="close"></button></div>
+  <div class="dialog-body">
+    <div class="stage4-actions">
+      <button id="mcv-pick-source" type="button" data-i18n="stage4.pickModel"></button>
+      <output id="mcv-source"></output>
+    </div>
+    <fieldset class="stage4-fields">
+      <label><span data-i18n="stage4.sourceFormat"></span><select id="mcv-source-format"><option value="" data-i18n="stage4.autoFormat"></option><option value="java">Java</option><option value="bedrock" data-i18n="stage4.bedrock"></option><option value="gecko">GeckoLib</option><option value="bbmodel">Blockbench</option></select></label>
+      <label><span data-i18n="stage4.targetFormat"></span><select id="mcv-target-format"><option value="java">Java</option><option value="bedrock" data-i18n="stage4.bedrock"></option><option value="gecko">GeckoLib</option><option value="bbmodel">Blockbench</option></select></label>
+      <label><span data-i18n="stage4.version"></span><input id="mcv-version"><button type="button" id="mcv-version-picker" data-i18n="graph.chooseVersion"></button></label>
+      <label><span data-i18n="stage4.geometryId"></span><input id="mcv-geometry"></label>
+      <label><input id="mcv-split" type="checkbox"><span data-i18n="stage4.splitSlots"></span></label>
+    </fieldset>
+    <section id="mcv-preview" aria-live="polite"></section>
+    <label id="mcv-loss-warning" hidden><input id="mcv-accept-loss" type="checkbox"><span data-i18n="stage4.acceptLoss"></span></label>
+  </div>
+  <div class="dialog-foot">
+    <output id="mcv-status" role="status"></output>
+    <button id="mcv-preflight" type="button" class="primary" data-i18n="stage4.preflight"></button>
+    <button id="mcv-save" type="button" disabled data-i18n="stage4.saveAs"></button>
+  </div>
+</dialog>
+<dialog id="rule-editor" class="wb-dialog stage4-dialog" data-variant="work" aria-labelledby="rule-editor-title">
+  <div class="dialog-head"><h2 id="rule-editor-title" data-i18n="stage4.rules"></h2><button type="button" data-stage4-close data-i18n="close"></button></div>
+  <div class="dialog-body">
+    <div class="stage4-actions">
+      <label><span data-i18n="stage4.plugin"></span><select id="re-plugin"></select></label>
+      <label><input id="re-enabled" type="checkbox"><span data-i18n="stage4.enabled"></span></label>
+      <button id="re-reload" type="button" data-i18n="stage4.reload"></button>
+    </div>
+    <ul id="re-diagnostics" aria-live="polite"></ul>
+    <div class="stage4-actions">
+      <label><span data-i18n="stage4.document"></span><select id="re-document"></select></label>
+      <button id="re-list-mode" type="button" aria-pressed="true" data-i18n="stage4.listView"></button>
+      <button id="re-graph-mode" type="button" aria-pressed="false" data-i18n="stage4.graphView"></button>
+    </div>
+    <div id="re-list"></div>
+    <div id="re-graph" hidden></div>
+    <label class="stage4-field"><span data-i18n="stage4.trialInput"></span><textarea id="re-trial-input" rows="3"></textarea></label>
+    <pre id="re-trial-output" aria-live="polite"></pre>
+  </div>
+  <div class="dialog-foot">
+    <output id="re-status" role="status"></output>
+    <button id="re-trial" type="button" data-i18n="stage4.trial"></button>
+    <button id="re-discard" type="button" disabled data-i18n="stage4.discard"></button>
+    <button id="re-save" type="button" class="primary" disabled data-i18n="dialog.save"></button>
+  </div>
+</dialog>
+<dialog id="conversion-marker-model" class="wb-dialog stage4-dialog" data-variant="work" aria-labelledby="conversion-marker-model-title">
+  <div class="dialog-head"><h2 id="conversion-marker-model-title"></h2><button type="button" data-stage4-close data-i18n="close"></button></div>
+  <div class="dialog-body"><div id="conversion-marker-model-preview"></div><output id="conversion-marker-model-target"></output></div>
+</dialog>
+<script src="build/editor.js"></script><script src="build/creator-viewport.js"></script><script src="build/creator-workspace.js"></script><script src="build/project-notes.js"></script><script src="build/conversion-wizard.js"></script><script src="build/rule-editor.js"></script><script src="build/app.js"></script></body></html>

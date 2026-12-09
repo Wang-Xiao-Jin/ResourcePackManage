@@ -1,8 +1,26 @@
 {
   "name": "resource-pack-workbench",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Minecraft Java 版资源包工作台",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Wang-Xiao-Jing/ResourcePackManage.git",
+    "directory": "desktop"
+  },
+  "homepage": "https://github.com/Wang-Xiao-Jing/ResourcePackManage#readme",
+  "bugs": {
+    "url": "https://github.com/Wang-Xiao-Jing/ResourcePackManage/issues"
+  },
+  "keywords": [
+    "minecraft",
+    "resource-pack",
+    "pixel-art",
+    "3d-model",
+    "electron",
+    "workbench"
+  ],
   "main": "main.cjs",
   "scripts": {
     "build": "tsc && node scripts/ui-assets.mjs",
@@ -11,7 +29,8 @@
     "sync:run": "node scripts/sync-run.cjs",
     "clean": "node scripts/clean.cjs",
     "installer": "node scripts/installer.cjs",
-    "test": "node --test tests/project.test.cjs tests/resource-ops.test.cjs tests/texture-project.test.cjs tests/variants.test.cjs tests/downloads.test.cjs tests/locales.test.cjs tests/locale-download.test.cjs tests/i18n-contract.test.cjs tests/assets-loader.test.cjs tests/tools-p1.test.cjs tests/editor-m1.test.cjs tests/editor-m2.test.cjs tests/editor-m3.test.cjs tests/aseprite.test.cjs tests/keybindings.test.cjs tests/paths-compat.test.cjs tests/mc-lang.test.cjs tests/version-rules.test.cjs tests/resource-sources.test.cjs tests/release-paths.test.cjs tests/dialogs.test.cjs"
+    "test": "node --test tests/project.test.cjs tests/resource-ops.test.cjs tests/texture-project.test.cjs tests/project-notes.test.cjs tests/project-workspace-integration.test.cjs tests/variants.test.cjs tests/downloads.test.cjs tests/locales.test.cjs tests/locale-download.test.cjs tests/i18n-contract.test.cjs tests/assets-loader.test.cjs tests/tools-p1.test.cjs tests/editor-m1.test.cjs tests/editor-m2.test.cjs tests/editor-m3.test.cjs tests/aseprite.test.cjs tests/keybindings.test.cjs tests/paths-compat.test.cjs tests/mc-lang.test.cjs tests/version-rules.test.cjs tests/resource-sources.test.cjs tests/release-paths.test.cjs tests/dialogs.test.cjs tests/model-formats.test.cjs tests/model-project-and-pick.test.cjs",
+    "test:e2e:standalone": "node --test tests/standalone-workspace-e2e.cjs"
   },
   "dependencies": {
     "adm-zip": "0.6.1"

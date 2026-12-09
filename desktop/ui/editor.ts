@@ -2,6 +2,21 @@ type TextureChangeApproval={
   saved:boolean;
   closeAfterWrite:(keys:string[])=>Promise<void>;
 };
+type ModelViewDockSpec={
+  id:string;
+  docId:string;
+  title:()=>string;
+  content:HTMLElement;
+  dirty:()=>boolean;
+  onBeforeClose?:()=>Promise<boolean>;
+  onDispose?:()=>void;
+  onActivate?:()=>void;
+  tabActions?:()=>Array<{label:string;run:()=>void;disabled?:boolean}>;
+};
+type ModelSlotOwner={docId:string;slot:string;packRoot:string|null;packVersion:string|null};
+type ModelSlotSave={payload:ModelTextureWrite;snapshot:TextureProjectSnapshot;pixels:Pick<EditorCore.ModelTextureSurface,'data'|'width'|'height'>;commit:()=>void};
+type ModelViewCommand='undo'|'redo'|'save'|'delete';
+type TextureTemplateInput={srcUrl:string;displayName?:string;template:TextureTemplateSource};
 interface PixelEditorApi{
   approveTextureChanges:(keys:string[])=>Promise<TextureChangeApproval|null>;
   textureTargetOccupant:(from:string|null,to:string)=>string|undefined;
@@ -10,21 +25,53 @@ interface PixelEditorApi{
   rebindTextures:(changes:Array<{from:string;to:string|null}>)=>Promise<void>;
   showResourcesIfEmpty:(hasProject:boolean)=>void;
   openLocal:(file:LocalTexture)=>Promise<boolean>;
+  createBlankTexture:(options:{width:number;height:number;background?:string|null;displayName?:string})=>Promise<boolean>;
+  previewTextureTemplate:(options:TextureTemplateInput)=>Promise<{width:number;height:number;canvas:HTMLCanvasElement}>;
+  createTemplateTexture:(options:TextureTemplateInput)=>Promise<boolean>;
+  getTextureTarget:(key?:string)=>TextureProjectTarget|null;
+  hasTextureTarget:(key:string,target:TextureProjectTarget)=>boolean;
+  locateTextureTarget:(key:string,target:TextureProjectTarget)=>boolean;
+  getModelSlotOwner:(key:string)=>ModelSlotOwner|undefined;
+  getTextureAnnotations:(key:string)=>Pick<TextureProjectMetadata,'notes'|'markers'>|null;
+  setTextureAnnotations:(key:string,annotations:Pick<TextureProjectMetadata,'notes'|'markers'>)=>boolean;
+  exportTextureFrame:(key:string,frameId?:string)=>Promise<Blob|null>;
   hasStandalone:()=>boolean;
   open:(options:PixelEditorOptions)=>Promise<boolean>;
+  openWithSplit:(options:PixelEditorOptions,splitRight?:boolean)=>Promise<boolean>;
+  openModelSlotTexture:(options:PixelEditorOptions,config:{splitRight?:boolean;owner:ModelSlotOwner;ase?:ModelAseDocument;snapshot?:TextureProjectSnapshot;onModelSave:()=>Promise<boolean>;onBeforeClose:()=>Promise<boolean>;onTabDispose?:()=>void})=>Promise<boolean>;
+  hasDirtyModelSlots:(docId:string,key?:string)=>boolean;
+  hydrateModelPixels:(key:string,owner:ModelSlotOwner,source:ModelAseDocument|TextureProjectSnapshot)=>void;
+  releaseModelPixels:(docId:string)=>void;
+  prepareModelSlotSave:(key:string,mode:EditorCore.ModelDocumentSummary['mode'],nativeProject?:boolean)=>Promise<ModelSlotSave|null>;
+  confirmModelClose:(name:string)=>Promise<'save'|'discard'|'cancel'>;
+  hasOpenTab:(key:string)=>boolean;
+  activateTabByKey:(key:string)=>boolean;
+  closeTabByKey:(key:string,force?:boolean)=>Promise<boolean>;
   close:()=>Promise<boolean>;
   isOpen:()=>boolean;
   activeKey:()=>string;
+  getActiveModelViewId:()=>string|null;
   resetTabs:()=>void;
   hasDirty:()=>boolean;
   confirmCloseAll:(msg:MessageRef,discard?:boolean,projectOnly?:boolean)=>Promise<boolean>;
   setPageActive:(active:boolean)=>void;
   setPalettes:(list:PaletteDef[],onOpenDir?:()=>void)=>void;
   setNewFileHandler:(fn:()=>void)=>void;
+  setAddMenuHandler:(fn:(anchorTabId?:string)=>void)=>void;
+  setModelCommandHandler:(fn:((action:ModelViewCommand,viewId:string)=>boolean|Promise<boolean>)|null)=>void;
+  closePopovers:()=>void;
   getBgColor:()=>string;
+  mountModelViewTab:(spec:ModelViewDockSpec,options?:{splitRight?:boolean;besideId?:string})=>boolean;
+  activateModelViewTab:(tabId:string)=>void;
+  updateModelViewTab:(tabId:string)=>void;
+  closeModelViewTab:(tabId:string,force?:boolean)=>Promise<boolean>;
+  setModelPanelVisible:(visible:boolean,activate?:boolean)=>void;
+  activateCanvasPlaceholder:()=>void;
+  setUvWireframeSource:(fn:((textureKey:string,project?:{root:string;version:string})=>{docId:string;slot?:string}|null)|null)=>void;
+  redrawAllCanvases:()=>void;
 }
 interface Window{pixelEditor?:PixelEditorApi;}
-type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;warnings?:string[]};
+type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;snapshot?:TextureProjectSnapshot;warnings?:string[]};
 (()=>{
   type Tool=EditorCore.Tool;
   type MirrorMode=EditorCore.MirrorMode;
@@ -41,21 +88,26 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     viewport:EditorCore.Viewport;referenceSelection:EditorCore.Selection;showGrid:boolean;
     mirrorFlags:{x:boolean;y:boolean;d1:boolean;d2:boolean};tileFlags:{x:boolean;y:boolean};
     atlas:{on:boolean;width:number;height:number};
-    palette?:AsePalette[];documentDirty:boolean;revision:number;
-    source:EditorCore.DocumentSource;displayName?:string;localPath?:string;localIdentity?:string;
-    mode:'raw'|'project';project?:PixelEditorOptions['project'];exportSettings?:TextureProjectSnapshot['exportSettings'];pendingExport?:string;busy?:boolean;
+    palette?:AsePalette[];documentDirty:boolean;revision:number;hasAseSource?:boolean;
+    source:EditorCore.DocumentSource;displayName?:string;localPath?:string;localIdentity?:string;modelOwner?:ModelSlotOwner;
+    referenceOnly?:boolean;parallelCanvas?:boolean;
+    mode:'raw'|'project';project?:PixelEditorOptions['project'];exportSettings?:TextureProjectSnapshot['exportSettings'];metadata?:TextureProjectMetadata;nativeTextureProject?:boolean;pendingExport?:string;busy?:boolean;
   };
   type AsePalette={rgba:number[];name?:string};
-  type AseDoc={width:number;height:number;palette?:AsePalette[];
-    layers:{name:string;type:number;childLevel:number;blendMode:number;opacity:number;visible:boolean;locked:boolean;reference:boolean}[];
-    frames:{durationMs:number;cels:{layerIndex:number;bufferId:string|number;width:number;height:number;pixels:Uint8Array;x:number;y:number;opacity:number}[]}[];
-    tags:{name:string;from:number;to:number;direction:number;color?:number[]}[]};
+  type AseDoc=ModelAseDocument;
+  type ModelPixelDocument=Pick<TabState,'key'|'doc'|'history'|'palette'|'metadata'|'exportSettings'|'revision'|'dirty'|'documentDirty'|'selection'|'activeFrame'|'activeLayerId'|'width'|'height'|'modelOwner'|'busy'|'hasAseSource'>;
+  const retainedModelPixels=new Map<string,ModelPixelDocument>();
   const timeline=EditorCore.Timeline;
+  const textureSnapshot=(tab:Pick<TabState,'doc'|'palette'|'exportSettings'|'metadata'>):TextureProjectSnapshot=>({
+    doc:tab.doc,palette:tab.palette,exportSettings:tab.exportSettings,metadata:tab.metadata
+  });
   const blends:Partial<Record<number,EditorCore.BlendMode>>={0:'normal',1:'multiply',2:'screen',3:'overlay',4:'darken',5:'lighten',9:'soft-light',10:'difference'};
   const directions:EditorCore.AnimTag['direction'][]=['forward','reverse','pingpong'];
   const PALETTE=['#18181b','#52525b','#a1a1aa','#f4f4f5','#ef4444','#f97316','#eab308','#22c55e','#14b8a6','#06b6d4','#3b82f6','#6366f1','#a855f7','#ec4899','#92400e','#2f5d73'];
   const {MIN_ZOOM,MAX_ZOOM,clampZoom,formatZoom,parseZoomInput,rgbToHsv,hsvToRgb,contrastInk,rgbToHsl,hslToRgb,rybHueToRgbHue,rgbHueToRybHue,hexToRgb,rgbToHex,compositeFrameToCanvas,computeColorMerge}=EditorCore;
-  const ZOOM_STEPS=[0.25,0.33,0.5,0.67,0.75,1,1.25,1.5,2,3,4,6,8,10,12,16,20,24,32,40,48,64];
+  const ZOOM_STEPS=[0.25,0.5,0.75,1,1.5,2,3,4,6,8,12,16,24,32];
+  type ZoomAnchor={x:number;y:number;reference?:boolean};
+  type ZoomRect=Pick<DOMRect,'left'|'top'|'width'|'height'>;
   let palettes:LocalizedPalette[]=[{id:'default',name:'Default palette',nameKey:'editor.palette.default',colors:PALETTE}];
   let activePaletteId='default';
   let openPalettesDirHandler:(()=>void)|null=null;
@@ -103,7 +155,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   let selectionPreview:EditorCore.Selection|undefined;
   let floating:EditorCore.FloatingSelection|null=null;
   let anchor:{point:EditorCore.Point;key:string;frame:number;layer:string}|null=null;
-  let gesture:{start:EditorCore.Point;points:EditorCore.Point[];before:EditorCore.Selection;mode:EditorCore.SelectionMode;seed:number;fixedEnd?:EditorCore.Point;firstControl?:EditorCore.Point;placingSecondControl?:boolean}|null=null;
+  let gesture:{pointerId:number;start:EditorCore.Point;points:EditorCore.Point[];before:EditorCore.Selection;mode:EditorCore.SelectionMode;seed:number;fixedEnd?:EditorCore.Point;firstControl?:EditorCore.Point;placingSecondControl?:boolean}|null=null;
   let moveOrigin:EditorCore.Point|null=null;
   let customBrush:readonly EditorCore.Point[]=[];
   const option=(id:string)=>el<HTMLInputElement>(id);
@@ -140,12 +192,14 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     renderCanvas();
   }
   function startReferencePointer(event:PointerEvent,side:boolean,target:EditorCore.Viewport){
-    if(event.button!==0||spaceDown)return;
+    if(event.button!==0||spaceDown||target.pointer)return;
     event.preventDefault();event.stopPropagation();referenceClipboard=true;
     const selectedTool=pointerTool(target,event,true);
     if(selectedTool!=='eyedropper'&&!EditorCore.isSelectionTool(selectedTool))return;
     const surface=event.currentTarget as HTMLElement;
-    surface.setPointerCapture(event.pointerId);target.pointer={target:surface,id:event.pointerId};
+    stopZoom(target);
+    try{surface.setPointerCapture(event.pointerId);}catch{}
+    target.pointer={target:surface,id:event.pointerId};
     if(referenceGesture?.tool!=='polygonLasso'||selectedTool!=='polygonLasso'){
       referenceGesture={points:[],tool:selectedTool,mode:selectionModeFor(event),candidate:null};
     }
@@ -175,7 +229,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(!result.ok||typeof result.value!=='string')return;
       const image=await loadImage(result.value);
       if(key!==currentKey||layer!==activeLayerId||frame!==frameId()||!isOpen()||overlayReference()||!writable())return;
-      finishFloating(true);cancelLevelsPreview();setTool('move');
+      if(!finishFloating(true))return;
+      cancelLevelsPreview();setTool('move');
       const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
       const ctx=canvas.getContext('2d')!;ctx.drawImage(image,0,0);
       const pixels=ctx.getImageData(0,0,image.width,image.height).data,mask=new Uint8Array(image.width*image.height);
@@ -198,7 +253,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     for(let row=0;row<bbox.h;row++)for(let col=0;col<bbox.w;col++)if(mask[row*bbox.w+col]){
       const offset=((row+bbox.y)*width+col+bbox.x)*4;pixels.fill(0,offset,offset+4);
     }
-    writePixels(pixels);
+    if(!writePixels(pixels))return;
     renderLayers();renderFrames();renderAll();syncButtons();
   }
   const brush=()=>option('ed-brush-shape').value==='custom'?customBrush:EditorCore.brushStamp(Number(option('ed-brush-size').value),option('ed-brush-shape').value);
@@ -214,12 +269,13 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   }
   const currentAnchor=()=>anchor?.key===currentKey&&anchor.frame===activeFrame&&anchor.layer===activeLayerId?anchor.point:null;
   function finishFloating(commit:boolean){
-    if(!floating)return;
-    if(commit&&writable()){
-      writePixels(EditorCore.finishFloatingEdit(activePixels(),width,height,floating,true,pushUndo));
+    if(!floating)return true;
+    if(commit){
+      if(!writable()||!writePixels(EditorCore.finishFloatingEdit(activePixels(),width,height,floating,true,pushUndo)))return false;
       selection=null;
     }
     floating=null;moveOrigin=null;previewPixels=null;renderLayers();renderFrames();renderAll();syncButtons();
+    return true;
   }
   function beginFloating(){
     if(!writable())return null;
@@ -331,20 +387,31 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     if(!candidate.changed||!writable())return false;
     const pixels=activePixels().slice();
     EditorCore.applyInkCandidate(pixels,candidate);
-    pushUndo();writePixels(pixels);return true;
+    pushUndo();return writePixels(pixels);
   }
   function writable(){
+    if(tabs.get(currentKey)?.referenceOnly){
+      statusNote=()=>t('editor.tab.referenceReadOnly');syncButtons();return false;
+    }
     const layer=activeDef();
     if(layer?.kind==='reference')return false;
     if(layer?.kind==='group'||layer&&timeline.isLayerEffectivelyLocked(doc,layer.id)){
       statusNote=()=>layer.kind==='group'?t('editor.layer.groupEditError'):t('editor.layer.lockedError');syncButtons();return false;
     }
+    if(currentKey&&layer&&!activeCel()){
+      try{timeline.checkCanvas(width,height);timeline.checkPixelGrowth(doc,width*height*4);}
+      catch(error){showError(error);return false;}
+    }
     return Boolean(currentKey&&layer);
   }
   function writePixels(pixels:Uint8ClampedArray<ArrayBuffer>){
-    const cel=activeCel()??timeline.createCel(doc,activeLayerId,frameId(),uid('buffer'));
+    let cel=activeCel();
+    if(!cel){
+      try{cel=timeline.createCel(doc,activeLayerId,frameId(),uid('buffer'));}
+      catch(error){pending=null;showError(error);return false;}
+    }
     const buffer=getBuffer(cel.bufferId)!;
-    if(cel.x===0&&cel.y===0&&buffer.width===width&&buffer.height===height){buffer.rgba.set(pixels);return;}
+    if(cel.x===0&&cel.y===0&&buffer.width===width&&buffer.height===height){buffer.rgba.set(pixels);return true;}
     const left=Math.max(0,cel.x),right=Math.min(width,cel.x+buffer.width);
     let minX=0,minY=0,maxX=buffer.width,maxY=buffer.height;
     for(let row=0;row<height;row++)for(let col=0;col<width;col++){
@@ -352,8 +419,11 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       minX=Math.min(minX,col-cel.x);minY=Math.min(minY,row-cel.y);maxX=Math.max(maxX,col-cel.x+1);maxY=Math.max(maxY,row-cel.y+1);
     }
     if(minX||minY||maxX!==buffer.width||maxY!==buffer.height){
+      const nextWidth=maxX-minX,nextHeight=maxY-minY;
+      try{timeline.checkCanvas(nextWidth,nextHeight);timeline.checkPixelGrowth(doc,nextWidth*nextHeight*4-buffer.rgba.byteLength);}
+      catch(error){pending=null;showError(error);return false;}
       if(pending?.kind==='pixels')pushFullUndo(pending.cell);
-      const nextWidth=maxX-minX,nextHeight=maxY-minY,rgba=new Uint8ClampedArray(nextWidth*nextHeight*4);
+      const rgba=new Uint8ClampedArray(nextWidth*nextHeight*4);
       for(let row=0;row<buffer.height;row++)rgba.set(buffer.rgba.subarray(row*buffer.width*4,(row+1)*buffer.width*4),((row-minY)*nextWidth-minX)*4);
       for(const linked of doc.cels)if(linked.bufferId===buffer.id){linked.x+=minX;linked.y+=minY;}
       Object.assign(buffer,{width:nextWidth,height:nextHeight,rgba});
@@ -361,13 +431,14 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
         const start=Math.max(0,cel.x),end=Math.min(width,cel.x+buffer.width);
         buffer.rgba.set(pixels.subarray((row*width+start)*4,(row*width+end)*4),((row-cel.y)*buffer.width+start-cel.x)*4);
       }
-      return;
+      return true;
     }
-    if(right<=left)return;
+    if(right<=left)return true;
     for(let row=Math.max(0,cel.y);row<Math.min(height,cel.y+buffer.height);row++){
       const start=(row*width+left)*4;
       buffer.rgba.set(pixels.subarray(start,start+(right-left)*4),((row-cel.y)*buffer.width+left-cel.x)*4);
     }
+    return true;
   }
   function computeFitZoom(w:number,h:number,target=viewport,side=compareMode==='side'&&Boolean(refImage)):number{
     const rect=(target?.stage??el('draw-dock')).getBoundingClientRect();
@@ -382,19 +453,27 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     const inp=el<HTMLInputElement>('ed-zoom-input');
     if(inp&&viewport&&document.activeElement!==inp)inp.value=formatZoom(viewport.zoom);
   }
-  function applyZoom(next:number,anchor?:{x:number;y:number;reference?:boolean}|null){
+  function applyZoom(next:number,anchor?:ZoomAnchor|null){
     if(!viewport)return;
-    const clamped=clampZoom(next);
+    stopZoom(viewport);
+    renderZoom(clampZoom(next),anchor);
+  }
+  function stopZoom(target:EditorCore.Viewport){
+    if(target.zoomFrame)cancelAnimationFrame(target.zoomFrame);
+    target.zoomFrame=0;target.targetZoom=undefined;
+  }
+  function renderZoom(next:number,anchor?:ZoomAnchor|null,origin?:ZoomRect){
+    if(!viewport)return;
     const target=viewport,stage=target.stage.getBoundingClientRect();
     if(anchor===undefined)anchor={x:stage.left+stage.width/2,y:stage.top+stage.height/2};
     if(anchor&&currentKey){
       const plane=anchor.reference?target.referencePlane:target.plane;
-      const before=plane.getBoundingClientRect();
-      target.zoom=clamped;sizeCanvasPlanes(target,activeView());
+      const before=origin??plane.getBoundingClientRect();
+      target.zoom=next;sizeCanvasPlanes(target,activeView());
       const delta=EditorCore.zoomAnchorOffset(anchor,before,plane.getBoundingClientRect());
       target.panX+=delta.x;target.panY+=delta.y;
       target.wrap.style.transform=`translate(${target.panX}px,${target.panY}px)`;
-    }else target.zoom=clamped;
+    }else target.zoom=next;
     const point=target.cursorPoint,canvas=target.plane.getBoundingClientRect();
     target.inkInside=!!point&&!target.cursorReference&&point.x>=canvas.left&&point.x<canvas.right&&point.y>=canvas.top&&point.y<canvas.bottom;
     target.hover=target.inkInside&&point?pointOf({clientX:point.x,clientY:point.y},target,activeView()):null;
@@ -403,17 +482,33 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     syncZoomUI();
     syncButtons();
   }
-  function stepZoom(dir:1|-1,anchor?:{x:number;y:number;reference?:boolean}){
+  function smoothZoom(next:number,anchor?:ZoomAnchor){
     if(!viewport)return;
-    const zoom=viewport.zoom;
-    if(dir>0){
-      const next=ZOOM_STEPS.find(z=>z>zoom+0.001)??MAX_ZOOM;
-      applyZoom(next,anchor);
-    }else{
-      let prev=MIN_ZOOM;
-      for(const z of ZOOM_STEPS){if(z<zoom-0.001)prev=z;}
-      applyZoom(prev,anchor);
-    }
+    const target=viewport,startZoom=target.zoom;
+    stopZoom(target);
+    if(next===startZoom)return;
+    const stage=target.stage.getBoundingClientRect();
+    const fixed=anchor??{x:stage.left+stage.width/2,y:stage.top+stage.height/2};
+    const origin=(fixed.reference?target.referencePlane:target.plane).getBoundingClientRect();
+    if(!EditorCore.zoomMotionEnabled(window)){renderZoom(next,fixed,origin);return;}
+    target.targetZoom=next;
+    const start=performance.now();
+    const frame=(now:number)=>{
+      target.zoomFrame=0;
+      if(target!==viewport){target.targetZoom=undefined;return;}
+      const progress=EditorCore.zoomMotionEnabled(window)?EditorCore.zoomProgress(Math.max(0,now-start)):1;
+      renderZoom(progress===1?next:startZoom+(next-startZoom)*progress,fixed,origin);
+      if(progress<1)target.zoomFrame=requestAnimationFrame(frame);
+      else target.targetZoom=undefined;
+    };
+    target.zoomFrame=requestAnimationFrame(frame);
+  }
+  function stepZoom(dir:1|-1,anchor?:ZoomAnchor){
+    if(!viewport)return;
+    const zoom=viewport.targetZoom??viewport.zoom;
+    const next=dir>0?ZOOM_STEPS.find(value=>value>zoom+0.001)??32:
+      ZOOM_STEPS.filter(value=>value<zoom-0.001).at(-1)??MIN_ZOOM;
+    smoothZoom(next,anchor);
   }
   function hasAnyMirror():boolean{
     return mirrorFlags.x||mirrorFlags.y||mirrorFlags.d1||mirrorFlags.d2;
@@ -490,6 +585,45 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     for(const id of ['ed-pal-sort-menu','ed-pal-preset-menu','ed-pal-menu','ed-zoom-menu','ed-mirror-menu','ed-tile-menu','ed-atlas-menu','ed-size-menu']){
       const node=el(id);if(node)node.hidden=true;
     }
+    closeTimelineMenus();
+  }
+  const timelineMenuIds=['ed-layer-ctx-menu','ed-frame-ctx-menu','ed-cel-ctx-menu','ed-onion-popover','ed-tags-popover'] as const;
+  function closeTimelineMenus(){
+    for(const id of timelineMenuIds){
+      const node=document.getElementById(id);
+      if(node)node.hidden=true;
+    }
+    for(const btnId of ['ed-onion-popover-btn','ed-tags-popover-btn','ed-layer-more-btn']){
+      const btn=document.getElementById(btnId);
+      if(btn)btn.setAttribute('aria-expanded','false');
+    }
+  }
+  function openFloatingMenu(menuId:string,anchor:{x:number;y:number}|HTMLElement,triggerId?:string){
+    const menu=document.getElementById(menuId);
+    if(!menu)return;
+    const wasOpen=!menu.hidden;
+    closeTimelineMenus();
+    if(wasOpen&&triggerId)return;
+    menu.hidden=false;
+    if(triggerId){
+      const btn=document.getElementById(triggerId);
+      if(btn)btn.setAttribute('aria-expanded','true');
+    }
+    const rect=menu.getBoundingClientRect();
+    let x=0,y=0;
+    if(anchor instanceof HTMLElement){
+      const bounds=anchor.getBoundingClientRect();
+      x=bounds.left;
+      y=bounds.bottom+4;
+      if(y+rect.height>window.innerHeight-8)y=Math.max(8,bounds.top-rect.height-4);
+    }else{
+      x=anchor.x;y=anchor.y;
+      if(y+rect.height>window.innerHeight-8)y=Math.max(8,anchor.y-rect.height);
+    }
+    x=Math.max(8,Math.min(window.innerWidth-rect.width-8,x));
+    y=Math.max(8,Math.min(window.innerHeight-rect.height-8,y));
+    menu.style.left=`${Math.round(x)}px`;
+    menu.style.top=`${Math.round(y)}px`;
   }
   function renderColorPicker(){
     const svCv=document.getElementById('ed-sv-canvas') as HTMLCanvasElement|null;
@@ -766,7 +900,10 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     const t=tabs.get(key);
     if(!t||key===currentKey&&!refresh)return;
     const previous=viewport;
-    if(key!==currentKey){finishFloating(true);anchor=null;cancelViewportGesture();closePixelFilters();closePalPopovers();previous?.releasePointers();}
+    if(key!==currentKey){
+      if(!finishFloating(true))return;
+      anchor=null;cancelViewportGesture();closePixelFilters();closePalPopovers();previous?.releasePointers();
+    }
     stopAnim();
     saveCurrentTab();
     if(previous!==t.viewport)previous?.setActive(false);
@@ -795,18 +932,62 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     renderTabs();renderLayers();renderFrames();renderAll();syncButtons();window.dispatchEvent(new Event('texturetabchange'));
     if(previous&&previous!==viewport)scheduleCanvas(previous);
   }
+  async function saveParallelCanvas(tab:TabState){
+    if(tab.busy)return false;
+    tab.busy=true;
+    try{
+      const fid=tab.doc.frames[tab.activeFrame]?.id??tab.doc.frames[0]?.id;
+      if(!fid)return false;
+      const targets=tab.doc.layers.filter(l=>l.parallelTarget?.onSave);
+      if(!targets.length)return true;
+      let savedCount=0;
+      for(const layer of targets){
+        const rendered=EditorCore.composeLayerSubtree(tab.doc,fid,layer.id);
+        if(!rendered)continue;
+        const c=document.createElement('canvas');
+        c.width=rendered.width;c.height=rendered.height;
+        c.getContext('2d')!.putImageData(new ImageData(rendered.rgba,rendered.width,rendered.height),0,0);
+        const dataUrl=c.toDataURL('image/png');
+        await layer.parallelTarget!.onSave!(layer.parallelTarget!.sourceKey,dataUrl);
+        savedCount++;
+      }
+      tab.dirty=false;tab.documentDirty=false;
+      if(currentKey===tab.key){
+        dirty=false;
+        statusNote=()=>t('editor.parallel.savedCount',{count:savedCount});
+        syncButtons();
+      }
+      renderTabs();
+      return true;
+    }finally{tab.busy=false;}
+  }
   async function saveTabByKey(key:string){
-    if(key===currentKey){finishFloating(true);saveCurrentTab();}
+    if(key===currentKey){if(!finishFloating(true))return false;saveCurrentTab();}
     const tab=tabs.get(key);if(!tab||tab.busy)return false;
+    if(tab.referenceOnly){
+      if(key===currentKey){statusNote=()=>t('editor.tab.referenceReadOnly');syncButtons();}
+      return false;
+    }
+    if(tab.parallelCanvas)return saveParallelCanvas(tab);
+    const modelSave=modelSaveHandlers.get(key);
+    if(modelSave)return saveModelSlotTab(tab,modelSave);
     if(tab.source!=='project')return saveLocalTab(tab);
     if(tab.mode==='project')return saveProjectTab(tab);
     return saveRawTab(tab);
   }
+  async function saveModelSlotTab(tab:TabState, modelSave:()=>Promise<boolean>){
+    if(tab.busy)return false;
+    tab.busy=true;
+    try{
+      return await modelSave();
+    }finally{tab.busy=false;}
+  }
   async function canCloseDocument(t:TabState,report?:(decision:'save'|'discard')=>void):Promise<boolean>{
     const key=t.key;
-    if(key===currentKey){finishFloating(true);saveCurrentTab();}
+    if(key===currentKey){if(!finishFloating(true))return false;saveCurrentTab();}
     const editing=()=>key===currentKey&&(gesture&&!EditorCore.isSelectionTool(tool)||floating);
     if(t.busy||editing()||confirmingCloseAll||el<HTMLDialogElement>('unsaved-dialog').open)return false;
+    if(t.modelOwner)return modelTabBeforeClose.get(key)?.() ?? false;
     if(EditorCore.needsDocumentSave(t)){
       const revision=t.revision;
       const ans=await confirmUnsaved({key:t.pendingExport&&!t.dirty?'dialog.unsaved.namedPendingExport':'dialog.unsaved.namedTexture',vars:{name:t.displayName??(key.split('/').pop()||key)}});
@@ -889,17 +1070,18 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   }
   function markDirty(){
     const t=tabs.get(currentKey);dirty=true;
-    if(t){t.dirty=true;t.revision++;t.documentDirty=Boolean(t.palette?.length||doc.layers.length>1||doc.layers.some(layer=>layer.kind!=='layer'||layer.locked||!layer.visible||layer.opacity!==1||layer.blend!=='normal')||doc.tags.length||new Set(doc.cels.map(cel=>cel.bufferId)).size<doc.cels.length);}
+    if(t){t.dirty=true;t.revision++;t.documentDirty=Boolean(t.metadata||t.palette?.length||doc.layers.length>1||doc.layers.some(layer=>layer.kind!=='layer'||layer.locked||!layer.visible||layer.opacity!==1||layer.blend!=='normal')||doc.tags.length||new Set(doc.cels.map(cel=>cel.bufferId)).size<doc.cels.length);}
   }
   function pushUndo(cell?:EditorCore.CellIdentity){
     flushHistory();const cel=activeCel(),buffer=cel&&getBuffer(cel.bufferId);
     pending=buffer?{kind:'pixels',bufferId:buffer.id,before:buffer.rgba.slice(),selectionBefore:selection,cell}:
       {kind:'newCel',target:{layerId:activeLayerId,frameId:frameId()},selectionBefore:selection,cell};
   }
-  function pushFullUndo(cell?:EditorCore.CellIdentity){flushHistory();pending={kind:'structure',before:timeline.snapshot(doc),selectionBefore:selection,cell};}
-  function applyHistory(direction:'undo'|'redo'){
-    const t=tabs.get(currentKey);if(!t)return;
+  function pushFullUndo(cell?:EditorCore.CellIdentity){flushHistory();pending={kind:'structure',before:timeline.snapshot(doc,false),selectionBefore:selection,cell};}
+  function applyHistory(direction:'undo'|'redo',beforeStep?:()=>boolean){
+    const t=tabs.get(currentKey);if(!t)return false;
     cancelViewportGesture();finishFloating(false);cancelLevelsPreview();flushHistory();
+    if(beforeStep&&!beforeStep())return false;
     let previous=frameId();
     if(!t.history[direction](doc,(kind,restored,restoredFloating,cell)=>{
       const target=cell&&timeline.historyCell(doc,cell);
@@ -907,19 +1089,21 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(restored!==undefined)selection=restored;
       if(restoredFloating!==undefined)floating=target?restoredFloating:null;
       if(kind!=='selection'&&kind!=='floating')markDirty();
-    })){syncButtons();return;}
+    })){syncButtons();return false;}
     width=doc.width;height=doc.height;activeFrame=Math.max(0,doc.frames.findIndex(frame=>frame.id===previous));
     if(!activeDef())activeLayerId=doc.layers.at(-1)?.id??'';
-    anchor=null;refreshTimeline();
+    anchor=null;refreshTimeline();return true;
   }
   const undo=()=>applyHistory('undo'),redo=()=>applyHistory('redo');
   function syncButtons(){
     const tab=tabs.get(currentKey);
+    const modelActive=activeCanvasKind==='model-view'&&Boolean(activeModelViewId&&modelViewTabs.has(activeModelViewId));
+    const activeModelDoc=modelActive&&activeModelViewId?EditorCore.CreatorCore?.getDocument(modelViewTabs.get(activeModelViewId)!.docId):null;
     el('ed-file-mode').hidden=!tab?.project;el('ed-file-mode').textContent=tab?.mode==='project'?t('editor.mode.projectFile'):t('editor.mode.originalImage');
     el('ed-mode-switch').hidden=!tab?.project;el('ed-mode-switch').textContent=tab?.mode==='project'?t('resource.openOriginalImage'):tab?.project?.exists?t('editor.mode.switchProject'):t('editor.mode.convertToProject');
     el('ed-project-retry').hidden=!tab?.pendingExport;
-    el<HTMLButtonElement>('ed-undo').disabled=!tab?.history.canUndo;
-    el<HTMLButtonElement>('ed-redo').disabled=!tab?.history.canRedo;
+    el<HTMLButtonElement>('ed-undo').disabled=modelActive?!activeModelDoc?.canUndo:!tab?.history.canUndo;
+    el<HTMLButtonElement>('ed-redo').disabled=modelActive?!activeModelDoc?.canRedo:!tab?.history.canRedo;
     const hover=viewport?.hover;
     const pos=hover?` · (${hover.x}, ${hover.y})`:'';
     const note=typeof statusNote==='function'?statusNote():statusNote;
@@ -942,7 +1126,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     renderPaletteUI();
   }
   function setTool(next:Tool){
-    if(next!==tool){cancelViewportGesture();finishFloating(true);}
+    if(next!==tool){cancelViewportGesture();if(!finishFloating(true))return;}
     tool=next;
     const meta=EditorCore.toolMetadata[next],button=el('ed-tools').querySelector<HTMLButtonElement>(`[data-slot="${meta.slot}"] [data-tool]`);
     if(button)updateToolButton(button,next);
@@ -1033,11 +1217,27 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   }
   function layerTree(parent:string|null=null,depth=0,collapsed=true,reverse=false):{layer:LayerDef;depth:number}[]{
     const children=doc.layers.filter(layer=>layer.parentId===parent);if(reverse)children.reverse();
-    return children.flatMap(layer=>[{layer,depth},...layer.kind==='group'&&(!collapsed||!layer.collapsed)?layerTree(layer.id,depth+1,collapsed,reverse):[]]);
+    return children.flatMap(layer=>{
+      const hasChildren=doc.layers.some(c=>c.parentId===layer.id);
+      const expand=(layer.kind==='group'||hasChildren)&&(!collapsed||!layer.collapsed);
+      return [{layer,depth},...expand?layerTree(layer.id,depth+1,collapsed,reverse):[]];
+    });
   }
-  function editStructure(edit:()=>void){finishFloating(true);cancelLevelsPreview();pushFullUndo();edit();flushHistory();refreshTimeline();}
+  function editStructure(edit:()=>void){
+    if(!finishFloating(true))return;
+    cancelLevelsPreview();pushFullUndo();
+    try{edit();}catch(error){
+      if(pending?.kind==='structure')Object.assign(doc,pending.before);
+      pending=null;showError(error);refreshTimeline();return;
+    }
+    flushHistory();refreshTimeline();
+  }
   function refreshTimeline(){renderLayers();renderFrames();renderAll();syncButtons();}
-  function selectCell(id:string,index:number){finishFloating(true);cancelLevelsPreview();flushHistory();anchor=null;cancelViewportGesture();previewPixels=null;activeLayerId=id;activeFrame=index;refreshTimeline();}
+  function selectCell(id:string,index:number){
+    if(!finishFloating(true))return false;
+    cancelLevelsPreview();flushHistory();anchor=null;cancelViewportGesture();previewPixels=null;activeLayerId=id;activeFrame=index;refreshTimeline();
+    return true;
+  }
   function siblings(){return doc.layers.filter(layer=>layer.parentId===activeDef()?.parentId);}
   function newLayer(kind:LayerDef['kind'],parentId:string|null):LayerDef{return {id:uid('layer'),name:kind==='group'?t('editor.layer.newGroup'):t('editor.layer.add'),parentId,kind,visible:true,locked:false,opacity:1,blend:'normal'};}
   function addLayer(kind:LayerDef['kind']){if(!currentKey)return;const parent=activeDef();editStructure(()=>{const layer=timeline.addLayer(doc,newLayer(kind,parent?.kind==='group'?parent.id:parent?.parentId??null));if(parent?.kind==='group')parent.collapsed=false;activeLayerId=layer.id;});}
@@ -1046,9 +1246,14 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   function canMerge(){const [below,above]=mergePair();return !!below&&!!above&&[below,above].every(layer=>layer.kind==='layer'&&layer.blend==='normal'&&!timeline.isLayerEffectivelyLocked(doc,layer.id));}
   function mergeLayers(){if(!canMerge())return;const [below,above]=mergePair();editStructure(()=>{
     const view={...doc,layers:[below,above].map(layer=>({...layer,parentId:null}))};
-    const result=doc.frames.map(frame=>({frame,rgba:EditorCore.composeFrame(view,frame.id,'export')}));
+    view.buffers=doc.buffers;view.cels=doc.cels;
     timeline.removeLayer(doc,above.id);below.opacity=1;below.visible=true;
-    for(const {frame,rgba} of result){timeline.clearCel(doc,below.id,frame.id);if(!rgba.some(Boolean))continue;const cel=timeline.createCel(doc,below.id,frame.id,uid('buffer'));getBuffer(cel.bufferId)!.rgba.set(rgba);}
+    for(const frame of doc.frames){
+      if(!view.cels.some(cel=>cel.frameId===frame.id&&(cel.layerId===below.id||cel.layerId===above.id)))continue;
+      const rgba=EditorCore.composeFrame(view,frame.id,'export');
+      timeline.clearCel(doc,below.id,frame.id);if(!rgba.some(Boolean))continue;
+      const cel=timeline.createCel(doc,below.id,frame.id,uid('buffer'));getBuffer(cel.bufferId)!.rgba.set(rgba);
+    }
     activeLayerId=below.id;
   });}
   function setDuration(ms:number){if(!currentKey||!Number.isFinite(ms)||ms<1)return;editStructure(()=>{doc.frames[activeFrame].durationMs=Math.min(65535,Math.round(ms));});}
@@ -1164,14 +1369,14 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     if(!tab.project||tab.busy)return false;
     tab.busy=true;
     try{
-      const generation=tab.revision,snapshot=structuredClone({doc:tab.doc,palette:tab.palette,exportSettings:tab.exportSettings});
-      const {revision}=await tab.project.save(tab.key,snapshot);
+      const generation=tab.revision;
+      const {revision}=await tab.project.save(tab.key,textureSnapshot(tab));
       tab.project.exists=true;tab.pendingExport=revision;
       if(tab.revision===generation){tab.dirty=false;tab.documentDirty=false;if(currentKey===tab.key&&tabs.get(tab.key)===tab)dirty=false;}
       await exportSaved(tab,revision);return !tab.dirty;
     }finally{tab.busy=false;}
   }
-  function encodeAseTab(tab:TabState):AseDoc{
+  function encodeAseTab(tab:Pick<ModelPixelDocument,'doc'|'palette'>):AseDoc{
     const source=tab.doc,tree=treeFor(source),indices=new Map(tree.map(({layer},index)=>[layer.id,index])),buffers=new Map(source.buffers.map(buffer=>[buffer.id,buffer]));
     return {width:source.width,height:source.height,palette:tab.palette,layers:tree.map(({layer,depth})=>({name:layer.name,type:Number(layer.kind==='group'),childLevel:depth,blendMode:Number(Object.keys(blends).find(key=>blends[Number(key)]===layer.blend)??0),opacity:Math.round(layer.opacity*255),visible:layer.visible,locked:layer.locked,reference:layer.kind==='reference'})),
       frames:source.frames.map(frame=>({durationMs:frame.durationMs,cels:source.cels.filter(cel=>cel.frameId===frame.id).map(cel=>{const buffer=buffers.get(cel.bufferId)!;return {layerIndex:indices.get(cel.layerId)!,bufferId:cel.bufferId,width:buffer.width,height:buffer.height,pixels:new Uint8Array(buffer.rgba),x:cel.x,y:cel.y,opacity:Math.round(cel.opacity*255)};})})),
@@ -1183,19 +1388,20 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     tab.busy=true;
     let release:(()=>void)|undefined;
     try{
-      const format=await EditorCore.localSaveFormat(tab.doc,tab.localPath,saveAs,confirmFlattenedSave);
+      const format=tab.nativeTextureProject?'rpmtex':await EditorCore.localSaveFormat(tab.doc,tab.localPath,saveAs,confirmFlattenedSave);
       if(!format||tab.revision!==revision)return false;
-      const matches=tab.localPath&&(format==='ase'?/\.(ase|aseprite)$/i.test(tab.localPath):/\.png$/i.test(tab.localPath));
-      const defaultPath=(tab.localPath??name).replace(/\.(png|ase|aseprite)$/i,'')+
-        (format==='ase'?'.aseprite':format==='either'&&/\.(ase|aseprite)$/i.test(tab.localPath??'')?'.aseprite':'.png');
+      const matches=tab.localPath&&(format==='rpmtex'?/\.rpmtex$/i.test(tab.localPath):format==='ase'?/\.(ase|aseprite)$/i.test(tab.localPath):/\.png$/i.test(tab.localPath));
+      const defaultPath=(tab.localPath??name).replace(/\.(png|ase|aseprite|rpmtex)$/i,'')+
+        (format==='rpmtex'?'.rpmtex':format==='ase'||format==='either'&&/\.(ase|aseprite)$/i.test(tab.localPath??'')?'.aseprite':'.png');
       const target=!saveAs&&matches&&tab.localIdentity?{filePath:tab.localPath!,identity:tab.localIdentity}:
         await invoke<{filePath:string;identity:string}|null>('local:pick-save',defaultPath,format);
       if(!target||tab.revision!==revision)return false;
       release=localTargets.claim(target.identity,tab,tabs.values())??undefined;
       if(!release)throw new Error(t('editor.local.targetInUse'));
       const flattened=/\.png$/i.test(target.filePath);
-      let payload:{png:string}|{ase:AseDoc};
-      if(flattened){
+      let payload:{png:string}|{ase:AseDoc}|{snapshot:TextureProjectSnapshot};
+      if(format==='rpmtex')payload={snapshot:textureSnapshot(tab)};
+      else if(flattened){
         const png=document.createElement('canvas');
         png.width=tab.doc.width;png.height=tab.doc.height;
         const pixels=EditorCore.composeFrame(tab.doc,tab.doc.frames[tab.activeFrame]?.id??tab.doc.frames[0].id,'export');
@@ -1226,8 +1432,9 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       return true;
     }finally{tab.busy=false;}
   }
-  function treeFor(source:Doc,parent:string|null=null,depth=0):{layer:LayerDef;depth:number}[]{return source.layers.filter(layer=>layer.parentId===parent).flatMap(layer=>[{layer,depth},...layer.kind==='group'?treeFor(source,layer.id,depth+1):[]]);}
-  function decodeAse(source:AseDoc,warnings:string[]):Doc{
+  function treeFor(source:Doc,parent:string|null=null,depth=0):{layer:LayerDef;depth:number}[]{return source.layers.filter(layer=>layer.parentId===parent).flatMap(layer=>{const hasChildren=source.layers.some(c=>c.parentId===layer.id);return [{layer,depth},...(layer.kind==='group'||hasChildren)?treeFor(source,layer.id,depth+1):[]];});}
+  function decodeAse(source:AseDoc,warnings:string[],normalizeCels=false):Doc{
+    timeline.checkCanvas(source.width,source.height);
     const groups:string[]=[];
     const layers:LayerDef[]=source.layers.map(layer=>{
       const id=uid('layer'),parentId=groups[layer.childLevel-1]??null;groups.length=layer.childLevel;if(layer.type===1)groups.push(id);
@@ -1238,8 +1445,21 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     const frames=source.frames.map(frame=>{
       const id=uid('frame');for(const cel of frame.cels){
         const layer=layers[cel.layerIndex];if(!layer||layer.kind==='group')continue;
-        const bufferId=String(cel.bufferId);if(!buffers.has(bufferId))buffers.set(bufferId,{id:bufferId,width:cel.width,height:cel.height,rgba:new Uint8ClampedArray(cel.pixels)});
-        cels.push({layerId:layer.id,frameId:id,bufferId,x:cel.x,y:cel.y,opacity:cel.opacity/255});
+        const bufferId=normalizeCels?`${cel.bufferId}@${cel.x},${cel.y},${cel.width},${cel.height}`:String(cel.bufferId);
+        if(!buffers.has(bufferId)){
+          const bufferWidth=normalizeCels?source.width:cel.width,bufferHeight=normalizeCels?source.height:cel.height;
+          timeline.checkCanvas(bufferWidth,bufferHeight);
+          timeline.checkPixelGrowth({buffers:[...buffers.values()]},bufferWidth*bufferHeight*4);
+          const rgba=normalizeCels?new Uint8ClampedArray(source.width*source.height*4):new Uint8ClampedArray(cel.pixels);
+          if(normalizeCels)for(let row=0;row<cel.height;row++)for(let column=0;column<cel.width;column++){
+            const targetX=cel.x+column,targetY=cel.y+row;
+            if(targetX<0||targetY<0||targetX>=source.width||targetY>=source.height)continue;
+            const from=(row*cel.width+column)*4,to=(targetY*source.width+targetX)*4;
+            rgba.set(cel.pixels.subarray(from,from+4),to);
+          }
+          buffers.set(bufferId,{id:bufferId,width:bufferWidth,height:bufferHeight,rgba});
+        }
+        cels.push({layerId:layer.id,frameId:id,bufferId,x:normalizeCels?0:cel.x,y:normalizeCels?0:cel.y,opacity:cel.opacity/255});
       }return {id,durationMs:frame.durationMs};
     });
     const tags=source.tags.map(tag=>{if(!directions[tag.direction])warnings.push(t('editor.import.unsupportedDirection',{name:tag.name}));return {id:uid('tag'),name:tag.name,fromFrameIndex:tag.from,toFrameIndex:tag.to,direction:directions[tag.direction]??'pingpong',color:tag.color?rgbToHex(tag.color[0],tag.color[1],tag.color[2]):undefined};});
@@ -1248,10 +1468,33 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   function bindTimeline(){
     const click=(id:string,action:()=>void)=>{el(id).onclick=()=>{if(currentKey)action();};};
     const asyncClick=(id:string,action:(tab:TabState)=>Promise<void>)=>click(id,()=>{
-      finishFloating(true);saveCurrentTab();const button=el<HTMLButtonElement>(id);button.disabled=true;
+      if(!finishFloating(true))return;
+      saveCurrentTab();const button=el<HTMLButtonElement>(id);button.disabled=true;
       void action(tabs.get(currentKey)!).catch(showError).finally(()=>{button.disabled=false;});
     });
     click('ed-layer-group',()=>addLayer('group'));
+    click('ed-layer-add-child',()=>{
+      const parent=activeDef();
+      if(!parent||parent.kind==='reference'||!writable())return;
+      editStructure(()=>{
+        const id=uid('layer');
+        const child:LayerDef={id,name:`${parent.name} · ${t('editor.layer.childDefault')}`,parentId:parent.id,kind:'layer',visible:true,locked:false,opacity:1,blend:'normal'};
+        timeline.addLayer(doc,child);
+        parent.collapsed=false;
+        activeLayerId=id;
+      });
+    });
+    click('ed-layer-bounds',()=>{
+      const layer=activeDef();
+      if(!layer||!writable())return;
+      editStructure(()=>{
+        if(layer.bounds){
+          timeline.setLayerBounds(doc,layer.id,undefined);
+        }else{
+          timeline.setLayerBounds(doc,layer.id,{x:0,y:0,w:width,h:height},true);
+        }
+      });
+    });
     click('ed-layer-lock',()=>{const layer=activeDef();if(layer)editStructure(()=>timeline.setLayerLocked(doc,layer.id,!layer.locked));});
     click('ed-layer-reference',()=>{const layer=activeDef();if(layer&&layer.kind!=='group')editStructure(()=>{layer.kind=layer.kind==='reference'?'layer':'reference';});});
     el<HTMLSelectElement>('ed-layer-blend').onchange=event=>{const layer=activeDef(),value=(event.target as HTMLSelectElement).value as EditorCore.BlendMode;if(layer)editStructure(()=>{layer.blend=value;});};
@@ -1271,6 +1514,30 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       editStructure(()=>{tagId=uid('tag');timeline.setTag(doc,{id:tagId,name:option('ed-tag-name').value.trim()||t('editor.animation.newTag'),fromFrameIndex:start,toFrameIndex:end,direction:el<HTMLSelectElement>('ed-tag-direction').value as EditorCore.AnimTag['direction']});});
     });
     click('ed-tag-delete',()=>editStructure(()=>{timeline.removeTag(doc,tagId);tagId='';stopAnim();}));
+    const addCtx=document.getElementById('ed-anim-add-ctx');
+    if(addCtx)addCtx.onclick=()=>{closeTimelineMenus();el('ed-anim-add').click();};
+    const onionPopBtn=document.getElementById('ed-onion-popover-btn');
+    if(onionPopBtn)onionPopBtn.onclick=e=>{e.stopPropagation();openFloatingMenu('ed-onion-popover',onionPopBtn,'ed-onion-popover-btn');};
+    const tagsPopBtn=document.getElementById('ed-tags-popover-btn');
+    if(tagsPopBtn)tagsPopBtn.onclick=e=>{e.stopPropagation();openFloatingMenu('ed-tags-popover',tagsPopBtn,'ed-tags-popover-btn');};
+    const moreBtn=document.getElementById('ed-layer-more-btn');
+    if(moreBtn)moreBtn.onclick=e=>{e.stopPropagation();openFloatingMenu('ed-layer-ctx-menu',moreBtn,'ed-layer-more-btn');};
+    for(const menuId of ['ed-layer-ctx-menu','ed-frame-ctx-menu','ed-cel-ctx-menu']){
+      const menu=document.getElementById(menuId);
+      if(menu)menu.addEventListener('click',e=>{
+        const target=e.target as HTMLElement|null;
+        if(target?.closest('button[role="menuitem"],button[role="menuitemcheckbox"]'))closeTimelineMenus();
+      });
+    }
+    document.addEventListener('pointerdown',e=>{
+      const target=e.target as HTMLElement|null;
+      if(!target)return;
+      if(target.closest('.ed-ctx-menu,.ed-float-popover,#ed-onion-popover-btn,#ed-tags-popover-btn,#ed-layer-more-btn'))return;
+      closeTimelineMenus();
+    });
+    document.addEventListener('keydown',e=>{
+      if(e.key==='Escape')closeTimelineMenus();
+    });
     const preview=el('ed-preview'),handle=el('ed-preview-handle');
     click('ed-preview-toggle',()=>{preview.hidden=!preview.hidden;if(preview.hidden)stopAnim();renderPreview();});
     click('ed-preview-close',()=>{preview.hidden=true;stopAnim();});
@@ -1286,6 +1553,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     };
     const applyImport=(tab:TabState,source:Doc,warnings:string[])=>{
       if(currentKey!==tab.key)return false;
+      timeline.checkCanvas(source.width,source.height);
+      timeline.checkPixelGrowth({buffers:[]},timeline.pixelBytes(source));
       editStructure(()=>{Object.assign(doc,source);width=doc.width;height=doc.height;activeFrame=0;activeLayerId=doc.layers.find(layer=>layer.kind==='layer')?.id??doc.layers[0]?.id??'';selection=null;tagId='';stopAnim();});
       statusNote=()=>[t('editor.import.complete'),...warnings].join(' · ');fitImported();return true;
     };
@@ -1301,10 +1570,16 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     const order=()=>el<HTMLSelectElement>('ed-sheet-order').value;
     asyncClick('ed-sheet-import',async tab=>{
       const result=await invoke<{width:number;height:number;frames:{data:Uint8Array}[];warnings:string[]}|null>('spritesheet:import',{cellW:Number(option('ed-sheet-width').value),cellH:Number(option('ed-sheet-height').value),order:order()});
-      if(result)applyImport(tab,EditorCore.projectFrames(result.frames.map(frame=>[{id:1,visible:true,opacity:1,name:t('editor.layer.first'),pixels:new Uint8ClampedArray(frame.data)}]),result.width,result.height,200),result.warnings);
+      if(result){
+        timeline.checkCanvas(result.width,result.height);
+        timeline.checkPixelGrowth({buffers:[]},result.frames.length*result.width*result.height*4);
+        applyImport(tab,EditorCore.projectFrames(result.frames.map(frame=>[{id:1,visible:true,opacity:1,name:t('editor.layer.first'),pixels:new Uint8ClampedArray(frame.data)}]),result.width,result.height,200),result.warnings);
+      }
     });
     asyncClick('ed-sheet-export',async tab=>{
-      const {doc}=tab,result=await invoke('spritesheet:export',doc.frames.map(frame=>EditorCore.composeFrame(doc,frame.id,'export')),doc.width,doc.height,{columns:Number(option('ed-sheet-columns').value),order:order()});
+      const {doc}=tab;
+      if(doc.width*doc.height*doc.frames.length*4>timeline.maxPixelBytes)throw new Error(t('textureProject.error.exportPixelLimit'));
+      const result=await invoke('spritesheet:export',doc.frames.map(frame=>EditorCore.composeFrame(doc,frame.id,'export')),doc.width,doc.height,{columns:Number(option('ed-sheet-columns').value),order:order()});
       if(result&&tab.key===currentKey){statusNote=()=>t('editor.sheet.exported');syncButtons();}
     });
   }
@@ -1322,11 +1597,12 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       vis.title=layer.visible?t('editor.layer.hide'):t('editor.layer.show');vis.setAttribute('aria-label',vis.title);
       row.style.paddingInlineStart=`${depth*12}px`;
       vis.onclick=e=>{e.stopPropagation();editStructure(()=>{layer.visible=!layer.visible;});};
+      const hasKids=doc.layers.some(c=>c.parentId===layer.id);
       const thumb=document.createElement('button');thumb.type='button';thumb.className='layer-thumb';
-      thumb.textContent=layer.kind==='group'?(layer.collapsed?'▸':'▾'):layer.kind==='reference'?t('editor.layer.referenceGlyph'):timeline.isLayerEffectivelyLocked(doc,layer.id)?t('editor.layer.lockedGlyph'):'◇';
-      if(layer.kind==='group'){thumb.setAttribute('aria-expanded',String(!layer.collapsed));thumb.onclick=event=>{event.stopPropagation();layer.collapsed=!layer.collapsed;renderLayers();renderFrames();};}
+      thumb.textContent=(layer.kind==='group'||hasKids)?(layer.collapsed?'▸':'▾'):layer.kind==='reference'?t('editor.layer.referenceGlyph'):timeline.isLayerEffectivelyLocked(doc,layer.id)?t('editor.layer.lockedGlyph'):'◇';
+      if(layer.kind==='group'||hasKids){thumb.setAttribute('aria-expanded',String(!layer.collapsed));thumb.onclick=event=>{event.stopPropagation();layer.collapsed=!layer.collapsed;renderLayers();renderFrames();};}
       else thumb.tabIndex=-1;
-      const name=document.createElement('span');name.className='layer-name';name.textContent=layer.name;
+      const name=document.createElement('span');name.className='layer-name';name.textContent=layer.bounds?`${layer.name} [${layer.bounds.w}×${layer.bounds.h}]`:layer.name;
       name.title=t('editor.layer.renameHint');
       name.ondblclick=e=>{
         e.stopPropagation();
@@ -1343,6 +1619,19 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const alpha=document.createElement('span');alpha.className='layer-alpha';alpha.textContent=`${Math.round(layer.opacity*100)}%`;
       row.append(vis,thumb,name,alpha);
       row.onclick=()=>{if(activeLayerId!==layer.id)selectCell(layer.id,activeFrame);};
+      row.tabIndex=0;
+      row.oncontextmenu=e=>{
+        e.preventDefault();
+        if(activeLayerId!==layer.id)selectCell(layer.id,activeFrame);
+        openFloatingMenu('ed-layer-ctx-menu',{x:e.clientX,y:e.clientY});
+      };
+      row.onkeydown=e=>{
+        if((e.shiftKey&&e.key==='F10')||e.key==='ContextMenu'){
+          e.preventDefault();
+          if(activeLayerId!==layer.id)selectCell(layer.id,activeFrame);
+          openFloatingMenu('ed-layer-ctx-menu',row);
+        }
+      };
       list.append(row);
     }
     const pct=Math.round(cur.opacity*100);
@@ -1362,6 +1651,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   }
   function exportTabDataUrl(t:TabState):string{
     const count=t.doc.frames.length;
+    if(t.width*t.height*count*4>timeline.maxPixelBytes||t.height*count>16384)throw new Error(window.i18n.t('textureProject.error.exportPixelLimit'));
     const out=document.createElement('canvas');out.width=t.width;out.height=t.height*count;
     const octx=out.getContext('2d')!;
     for(let index=0;index<count;index++){
@@ -1374,8 +1664,23 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     if(!strip)return;
     const table=document.createElement('table'),header=table.createTHead().insertRow(),body=table.createTBody();header.insertCell().textContent=t('editor.animation.layerFrame');
     doc.frames.forEach((frame,index)=>{
-      const button=document.createElement('button');button.type='button';button.textContent=`${index+1} · ${frame.durationMs} ms`;
-      button.onclick=()=>selectCell(activeLayerId,index);header.insertCell().append(button);
+      const button=document.createElement('button');button.type='button';button.className='frame-head-btn';button.textContent=String(index+1);
+      button.title=`${index+1} · ${frame.durationMs} ms`;
+      button.setAttribute('aria-pressed',String(index===activeFrame));
+      button.onclick=()=>selectCell(activeLayerId,index);
+      button.oncontextmenu=e=>{
+        e.preventDefault();
+        selectCell(activeLayerId,index);
+        openFloatingMenu('ed-frame-ctx-menu',{x:e.clientX,y:e.clientY});
+      };
+      button.onkeydown=e=>{
+        if((e.shiftKey&&e.key==='F10')||e.key==='ContextMenu'){
+          e.preventDefault();
+          selectCell(activeLayerId,index);
+          openFloatingMenu('ed-frame-ctx-menu',button);
+        }
+      };
+      header.insertCell().append(button);
     });
     const counts=new Map<string,number>(),cells=new Map<string,Map<string,EditorCore.CelDef>>();
     for(const cel of doc.cels){counts.set(cel.bufferId,(counts.get(cel.bufferId)??0)+1);const record=cells.get(cel.layerId)??new Map();record.set(cel.frameId,cel);cells.set(cel.layerId,record);}
@@ -1386,6 +1691,18 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
         const cell=document.createElement('button');cell.type='button';cell.dataset.cel=linked?'linked':cel?'filled':'empty';cell.textContent=linked?'🔗':cel?'●':'·';
         cell.setAttribute('aria-label',t('editor.animation.celDescription',{layer:layer.name,frame:index+1,kind:linked?t('editor.animation.linkedCel'):cel?t('editor.animation.regularCel'):t('editor.animation.emptyCel')}));
         cell.setAttribute('aria-pressed',String(layer.id===activeLayerId&&index===activeFrame));cell.onclick=()=>selectCell(layer.id,index);
+        cell.oncontextmenu=e=>{
+          e.preventDefault();
+          selectCell(layer.id,index);
+          openFloatingMenu('ed-cel-ctx-menu',{x:e.clientX,y:e.clientY});
+        };
+        cell.onkeydown=e=>{
+          if((e.shiftKey&&e.key==='F10')||e.key==='ContextMenu'){
+            e.preventDefault();
+            selectCell(layer.id,index);
+            openFloatingMenu('ed-cel-ctx-menu',cell);
+          }
+        };
         row.insertCell().append(cell);
       });
     }
@@ -1427,13 +1744,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     if(!target||!tab||target.frameRequest)return;
     target.frameRequest=requestAnimationFrame(()=>{
       target.frameRequest=0;
-      if(target===viewport&&target.wheelSteps){
-        let next=target.zoom;const direction=target.wheelSteps>0?1:-1;
-        for(let step=0;step<Math.min(ZOOM_STEPS.length,Math.abs(target.wheelSteps));step++){
-          next=direction>0?ZOOM_STEPS.find(value=>value>next+0.001)??MAX_ZOOM:ZOOM_STEPS.filter(value=>value<next-0.001).at(-1)??MIN_ZOOM;
-        }
-        target.wheelSteps=0;applyZoom(next,target.wheelAnchor);
-      }else renderCanvas(target,tab);
+      renderCanvas(target,tab);
     });
   }
   const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1542,6 +1853,27 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       for(let y=atlasH;y<height;y+=atlasH){ctx.moveTo(ox,oy+y*zoom+0.5);ctx.lineTo(ox+w,oy+y*zoom+0.5);}
       ctx.stroke();ctx.restore();
     }
+    if(showUvWireframe&&uvWireframeSource&&EditorCore.CreatorCore?.getUvWireframeRects){
+      const link=uvWireframeSource(tab.key,tab.project?{root:tab.project.root,version:tab.project.version}:undefined);
+      if(link){
+        const rects=EditorCore.CreatorCore.getUvWireframeRects(link.docId,link.slot);
+        if(rects.length){
+          ctx.save();
+          for(const item of rects){
+            const [u,v,uw,uh]=item.rect;
+            const rx=ox+(uw<0?u+uw:u)*zoom,ry=oy+(uh<0?v+uh:v)*zoom;
+            const rw=Math.abs(uw)*zoom,rh=Math.abs(uh)*zoom;
+            if(rw<=0||rh<=0)continue;
+            ctx.fillStyle=item.selected?'rgba(56,232,255,0.22)':'rgba(56,232,255,0.08)';
+            ctx.fillRect(rx,ry,rw,rh);
+            ctx.strokeStyle=item.selected?'rgba(56,232,255,0.95)':'rgba(56,232,255,0.68)';
+            ctx.lineWidth=item.selected?1.75:1;
+            ctx.strokeRect(rx+0.5,ry+0.5,Math.max(0,rw-1),Math.max(0,rh-1));
+          }
+          ctx.restore();
+        }
+      }
+    }
     if(tileFlags.x||tileFlags.y){
       ctx.save();ctx.strokeStyle='rgba(56,189,248,0.85)';ctx.lineWidth=1.5;ctx.strokeRect(ox+0.5,oy+0.5,w-1,h-1);ctx.restore();
     }
@@ -1581,6 +1913,34 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if((mirrorFlags.x&&mirrorFlags.y)||mirrorFlags.d1||mirrorFlags.d2){drawHandle(axPx,ayPx,'#a855f7');}
       ctx.restore();
     }
+    const boundedLayers=(active?doc:tab.doc).layers.filter(l=>l.visible&&l.bounds);
+    if(boundedLayers.length){
+      ctx.save();
+      for(const bl of boundedLayers){
+        const b=bl.bounds!;
+        const isActive=active&&bl.id===activeLayerId;
+        const bx=ox+b.x*zoom,by=oy+b.y*zoom,bw=b.w*zoom,bh=b.h*zoom;
+        ctx.strokeStyle=isActive?'#38bdf8':'rgba(148,163,184,0.75)';
+        ctx.lineWidth=isActive?1.75:1;
+        ctx.setLineDash(isActive?[]:[4,3]);
+        ctx.strokeRect(bx+0.5,by+0.5,bw-1,bh-1);
+        ctx.setLineDash([]);
+        ctx.font='600 10px system-ui,sans-serif';
+        const tag=`${bl.name} ${b.w}×${b.h}`;
+        const tw=ctx.measureText(tag).width+8;
+        ctx.fillStyle=isActive?'rgba(14,165,233,0.9)':'rgba(30,41,59,0.78)';
+        ctx.fillRect(bx,Math.max(0,by-15),tw,14);
+        ctx.fillStyle='#fff';
+        ctx.fillText(tag,bx+4,Math.max(11,by-4));
+        if(isActive){
+          for(const [hx,hy] of [[bx,by],[bx+bw,by],[bx,by+bh],[bx+bw,by+bh]]){
+            ctx.fillStyle='#38bdf8';ctx.strokeStyle='#0f172a';ctx.lineWidth=1.25;
+            ctx.fillRect(hx-4,hy-4,8,8);ctx.strokeRect(hx-4,hy-4,8,8);
+          }
+        }
+      }
+      ctx.restore();
+    }
   }
   function paintChecker(view:NonNullable<ReturnType<typeof visibleContext>>,zoom:number){
     const {ctx,left,top,w,h}=view;
@@ -1617,14 +1977,21 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(bh>0)ctx.fillRect(i,hc.height-bh,1,bh);
     }
   }
-  function renderAll(){flushHistory();renderCanvas();renderHistogram();updateRecolorCount();renderPreview();syncButtons();}
+  function renderAll(){flushHistory();renderCanvas();renderHistogram();updateRecolorCount();renderPreview();syncButtons();if(currentKey)publishModelPixels(currentKey);}
   function resizeCanvas(w:number,h:number,left:number,top:number){
     for(const cel of doc.cels){cel.x+=left;cel.y+=top;}
     width=doc.width=w;height=doc.height=h;
   }
   function trimBounds(){
-    const layers=doc.frames.map(frame=>[{visible:true,opacity:1,id:1,name:'',pixels:EditorCore.composeFrame(doc,frame.id,'export')}]);
-    return EditorCore.trimBounds(layers,width,height);
+    let left=width,top=height,right=0,bottom=0;
+    for(const frame of doc.frames){
+      const pixels=EditorCore.composeFrame(doc,frame.id,'export');
+      const bounds=EditorCore.trimBounds([[{visible:true,opacity:1,id:1,name:'',pixels}]],width,height);
+      if(!bounds)continue;
+      left=Math.min(left,bounds.x);top=Math.min(top,bounds.y);
+      right=Math.max(right,bounds.x+bounds.w);bottom=Math.max(bottom,bounds.y+bounds.h);
+    }
+    return right>left?{x:left,y:top,w:right-left,h:bottom-top}:null;
   }
 
   function floodFill(sx:number,sy:number){
@@ -1656,7 +2023,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     const hits=recolorTargets();if(!hits.length)return;
     const destination=hexToRgb(el<HTMLInputElement>('ed-recolor-dst').value);
     pushUndo();
-    const pixels=activePixels();EditorCore.replaceColors(pixels,hits,destination);writePixels(pixels);refreshTimeline();
+    const pixels=activePixels();EditorCore.replaceColors(pixels,hits,destination);if(writePixels(pixels))refreshTimeline();
   }
 
   function readLevels(){
@@ -1692,7 +2059,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     if(!writable())return;
     if(!previewPixels)previewPixels=computeLevels();
     pushUndo();
-    writePixels(previewPixels);
+    if(!writePixels(previewPixels))return;
     cancelLevelsPreview();
   }
 
@@ -1737,18 +2104,32 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     el('ed-filter-cancel').onclick=()=>{panel.open=false;clear();renderCanvas();};
     el('ed-filter-apply').onclick=()=>{
       if(!writable())return;
-      finishFloating(true);cancelLevelsPreview();preview();
+      if(!finishFloating(true))return;
+      cancelLevelsPreview();preview();
       if(filterBounds){
         const bounds=filterBounds;pushFullUndo();
         resizeCanvas(bounds.w,bounds.h,-bounds.x,-bounds.y);selection=null;anchor=null;syncMirrorInputs();
       }else if(filterPixels&&filterPixels.some((byte,index)=>byte!==activePixels()[index])){
-        pushUndo();writePixels(filterPixels);
+        pushUndo();if(!writePixels(filterPixels))return;
       }
       panel.open=false;clear();renderLayers();renderFrames();renderAll();syncButtons();
     };
   }
   let drawDock:ReturnType<typeof WorkbenchDock.mount>|undefined;
-  const isCanvasTab=(tab:WorkbenchDock.Tab)=>tab.kind==='document'||tab.kind==='canvas';
+  const modelViewTabs=new Map<string,ModelViewDockSpec>();
+  const modelSaveHandlers=new Map<string,()=>Promise<boolean>>();
+  const modelTabBeforeClose=new Map<string,()=>Promise<boolean>>();
+  const modelTabCloseListeners=new Map<string,()=>void>();
+  let activeModelViewId:string|null=null;
+  let activeCanvasKind:'none'|'document'|'model-view'='none';
+  let modelPanelVisible=false;
+  let addMenuHandler:((anchorTabId?:string)=>void)|null=null;
+  let modelCommandHandler:((action:ModelViewCommand,viewId:string)=>boolean|Promise<boolean>)|null=null;
+  let pendingSplitRight=false;
+  let showUvWireframe=false;
+  let uvWireframeSource:((textureKey:string,project?:{root:string;version:string})=>{docId:string;slot?:string}|null)|null=null;
+  const canvasViewCount=()=>tabs.size+modelViewTabs.size;
+  const isCanvasTab=(tab:WorkbenchDock.Tab)=>tab.kind==='document'||tab.kind==='model-view'||tab.kind==='canvas';
   function persistDrawLayout(layout:WorkbenchDock.Node):WorkbenchDock.Node{
     let hasCanvas=false;
     function visit(node:WorkbenchDock.Node):WorkbenchDock.Node{
@@ -1764,51 +2145,174 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     }
     return visit(layout);
   }
+  const PARALLEL_CANVAS_KEY='__parallel_composite__';
+  async function addDocumentToParallelCanvas(sourceTab:TabState){
+    if(sourceTab.key===currentKey){finishFloating(true);saveCurrentTab();}
+    const fid=sourceTab.doc.frames[sourceTab.activeFrame]?.id??sourceTab.doc.frames[0]?.id;
+    if(!fid)return;
+    const sw=sourceTab.doc.width,sh=sourceTab.doc.height;
+    const srcPixels=EditorCore.composeFrame(sourceTab.doc,fid,'export');
+    const label=sourceTab.displayName??(sourceTab.key.split('/').pop()||sourceTab.key);
+    let parallelTab=tabs.get(PARALLEL_CANVAS_KEY);
+    if(!parallelTab){
+      await open({
+        source:'untitled',key:PARALLEL_CANVAS_KEY,displayName:t('editor.parallel.title'),
+        srcUrl:null,refUrl:null,initWidth:Math.max(sw*2,32),initHeight:Math.max(sh,32),
+        onSave:async()=>{},
+      });
+      parallelTab=tabs.get(PARALLEL_CANVAS_KEY);
+      if(!parallelTab)return;
+      parallelTab.parallelCanvas=true;
+      if(parallelTab.doc.layers.length===1&&!parallelTab.doc.layers[0].parallelTarget){
+        parallelTab.doc.layers=[];parallelTab.doc.cels=[];parallelTab.doc.buffers=[];
+      }
+    }else{
+      activateTab(PARALLEL_CANVAS_KEY);
+      drawDock?.activate(parallelTab.viewport.id);
+    }
+    const existingBounds=parallelTab.doc.layers.filter(l=>l.bounds).map(l=>l.bounds!);
+    const placeX=existingBounds.length?Math.max(...existingBounds.map(b=>b.x+b.w))+4:0;
+    const placeY=0;
+    const needW=Math.max(parallelTab.doc.width,placeX+sw);
+    const needH=Math.max(parallelTab.doc.height,placeY+sh);
+    if(needW>parallelTab.doc.width||needH>parallelTab.doc.height){
+      parallelTab.doc.width=needW;parallelTab.doc.height=needH;
+      parallelTab.width=needW;parallelTab.height=needH;
+      if(currentKey===PARALLEL_CANVAS_KEY){width=needW;height=needH;}
+    }
+    const layerId=uid('layer'),bufId=uid('buffer');
+    const targetFrameId=parallelTab.doc.frames[parallelTab.activeFrame]?.id??parallelTab.doc.frames[0].id;
+    const full=new Uint8ClampedArray(parallelTab.doc.width*parallelTab.doc.height*4);
+    for(let row=0;row<sh;row++){
+      full.set(srcPixels.subarray(row*sw*4,(row+1)*sw*4),((placeY+row)*parallelTab.doc.width+placeX)*4);
+    }
+    parallelTab.doc.buffers.push({id:bufId,width:parallelTab.doc.width,height:parallelTab.doc.height,rgba:full});
+    parallelTab.doc.layers.push({
+      id:layerId,name:label,parentId:null,kind:'layer',visible:true,locked:false,opacity:1,blend:'normal',
+      bounds:{x:placeX,y:placeY,w:sw,h:sh},clipChildren:true,
+      parallelTarget:{sourceKey:sourceTab.key,displayName:label,onSave:sourceTab.onSave},
+    });
+    parallelTab.doc.cels.push({layerId,frameId:targetFrameId,bufferId:bufId,x:0,y:0,opacity:1});
+    parallelTab.activeLayerId=layerId;
+    if(currentKey===PARALLEL_CANVAS_KEY){activeLayerId=layerId;doc=parallelTab.doc;}
+    parallelTab.dirty=true;parallelTab.documentDirty=true;parallelTab.revision++;
+    dirty=true;
+    renderLayers();renderFrames();fitView();renderAll();syncButtons();renderTabs();
+  }
   function bindDrawDock(){
     if(drawDock)return;
     const entries=new Map([
       ['palette',{node:el('wb-left'),title:'editor.palette.panel'}],
       ['canvas',{node:el('wb-empty'),title:'dock.canvas'}],
-      ['properties',{node:el('wb-right'),title:'editor.colorTools'}],
       ['layers',{node:el('wb-layers-panel'),title:'editor.dock.layersAndTimeline'}],
       ['resources',{node:el('wb-resources-panel'),title:'editor.dock.resourcePicker'}],
     ]);
     const group=(...ids:string[]):WorkbenchDock.Node=>({tabs:ids.map(id=>({id,kind:id})),active:ids[0]});
     const documentGroup=():WorkbenchDock.Node=>{
-      const tabs=[...dockDocuments.keys()].map(id=>({id,kind:'document'}));
-      return tabs.length?{tabs,active:viewport?.id??tabs[0].id}:group('canvas');
+      const docTabs=[...dockDocuments.keys()].map(id=>({id,kind:'document'}));
+      const mvTabs=[...modelViewTabs.keys()].map(id=>({id,kind:'model-view'}));
+      const all=[...docTabs,...mvTabs];
+      return all.length?{tabs:all,active:viewport?.id??activeModelViewId??all[0].id}:group('canvas');
     };
     drawDock=WorkbenchDock.mount(el('draw-dock'),{
       storageKey:'layout:dock:draw',
-      initial:()=>({axis:'y',ratio:.7,
-        first:{axis:'x',ratio:.18,first:group('palette'),
-          second:{axis:'x',ratio:.74,first:documentGroup(),second:group('properties')}},
+      initial:()=>({axis:'y',ratio:.72,
+        first:{axis:'x',ratio:.18,first:group('palette'),second:documentGroup()},
         second:group('layers','resources'),
       }),
       persist:persistDrawLayout,
-      valid:tab=>tab.kind==='document'?dockDocuments.has(tab.id):tab.id===tab.kind&&entries.has(tab.id),
+      valid:tab=>tab.kind==='document'?dockDocuments.has(tab.id):tab.kind==='model-view'?modelViewTabs.has(tab.id):tab.kind==='model'?tab.id==='model'&&modelPanelVisible:tab.id===tab.kind&&entries.has(tab.id),
       title:tab=>{
+        if(tab.kind==='model-view')return modelViewTabs.get(tab.id)?.title()??'3D';
+        if(tab.kind==='model')return t('editor.dock.modelPanel');
         const doc=dockDocuments.get(tab.id);
-        return doc?doc.displayName??(doc.key.split('/').pop()||doc.key):t(entries.get(tab.id)!.title);
+        if(!doc)return t(entries.get(tab.id)!.title);
+        const base=doc.displayName??(doc.key.split('/').pop()||doc.key);
+        return doc.referenceOnly?`[${t('editor.tab.referenceBadge')}] ${base}`:base;
       },
-      content:tab=>dockDocuments.get(tab.id)?.viewport.root??entries.get(tab.id)!.node,
+      tabActions:tab=>{
+        if(tab.kind==='model-view')return modelViewTabs.get(tab.id)?.tabActions?.()??[];
+        if(tab.kind!=='document')return [];
+        const d=dockDocuments.get(tab.id);
+        if(!d)return [];
+        const actions:Array<{label:string;run:()=>void;disabled?:boolean}>=[
+          {
+            label:d.referenceOnly?t('editor.tab.exitReference'):t('editor.tab.setReference'),
+            run:()=>{
+              d.referenceOnly=!d.referenceOnly;
+              drawDock?.refresh();
+              if(currentKey===d.key){
+                statusNote=()=>d.referenceOnly?t('editor.tab.referenceReadOnly'):'';
+                syncButtons();
+              }
+            },
+          },
+        ];
+        if(!d.parallelCanvas){
+          actions.push({
+            label:t('editor.parallel.addTab'),
+            run:()=>{void addDocumentToParallelCanvas(d);},
+          });
+        }
+        return actions;
+      },
+      content:tab=>{
+        if(tab.kind==='model-view')return modelViewTabs.get(tab.id)!.content;
+        if(tab.kind==='model'){
+          const panel=el('wb-model-panel');panel.hidden=false;return panel;
+        }
+        return dockDocuments.get(tab.id)?.viewport.root??entries.get(tab.id)!.node;
+      },
       canAdd:isCanvasTab,
-      add:tab=>{drawDock?.activate(tab.id);newFileHandler?.();},
+      add:tab=>{drawDock?.activate(tab.id);if(addMenuHandler)addMenuHandler(tab.id);else newFileHandler?.();},
       canDrop:(tab,target)=>isCanvasTab(tab)?target.some(isCanvasTab):target.some(entry=>!isCanvasTab(entry)),
-      dirty:tab=>{const document=dockDocuments.get(tab.id);return Boolean(document&&EditorCore.needsDocumentSave(document));},
-      canClose:tab=>tab.kind==='document',
-      onBeforeClose:tab=>canCloseDocument(dockDocuments.get(tab.id)!),
-      replacementOnClose:()=>tabs.size===1?canvasPlaceholder:undefined,
+      dirty:tab=>{
+        if(tab.kind==='model-view')return Boolean(modelViewTabs.get(tab.id)?.dirty());
+        const document=dockDocuments.get(tab.id);
+        return Boolean(document&&EditorCore.needsDocumentSave(document));
+      },
+      canClose:tab=>tab.kind==='document'||tab.kind==='model-view'||(tab.kind==='model'&&!modelPanelVisible),
+      onBeforeClose:tab=>{
+        if(tab.kind==='model-view'){const spec=modelViewTabs.get(tab.id);return spec?.onBeforeClose?spec.onBeforeClose():Promise.resolve(true);}
+        if(tab.kind==='model')return Promise.resolve(true);
+        return canCloseDocument(dockDocuments.get(tab.id)!);
+      },
+      replacementOnClose:tab=>(tab.kind==='document'||tab.kind==='model-view')&&canvasViewCount()===1?canvasPlaceholder:undefined,
       disposeTab:tab=>{
+        if(tab.kind==='model-view'){
+          const spec=modelViewTabs.get(tab.id);
+          if(activeModelViewId===tab.id){activeModelViewId=null;activeCanvasKind=currentKey?'document':'none';}
+          modelViewTabs.delete(tab.id);
+          spec?.onDispose?.();
+          syncButtons();
+          return;
+        }
+        if(tab.kind==='model')return;
         const document=dockDocuments.get(tab.id);
         if(!document)return;
+        retainModelPixels(document);
+        modelSaveHandlers.delete(document.key);
+        modelTabBeforeClose.delete(document.key);
+        const onModelTabDispose=modelTabCloseListeners.get(document.key);
+        modelTabCloseListeners.delete(document.key);
         if(currentKey===document.key)clearActiveDocument();
         document.viewport.dispose();
         tabs.delete(document.key);dockDocuments.delete(tab.id);
+        onModelTabDispose?.();
+        if(!tabs.size&&activeCanvasKind==='document')activeCanvasKind=activeModelViewId?'model-view':'none';
       },
       onActivate:tab=>{
+        closeTimelineMenus();
+        if(tab.kind==='model-view'){
+          activeModelViewId=tab.id;
+          activeCanvasKind='model-view';
+          modelViewTabs.get(tab.id)?.onActivate?.();
+          syncButtons();
+          return;
+        }
+        if(tab.kind==='canvas'){activeModelViewId=null;activeCanvasKind='none';syncButtons();return;}
         const document=dockDocuments.get(tab.id);
-        if(document)activateTab(document.key);
+        if(document){activeModelViewId=null;activeCanvasKind='document';activateTab(document.key);}
         else if(!currentKey&&tabs.size){
           const available=[...tabs.values()].find(item=>item.viewport.root.getClientRects().length)??tabs.values().next().value!;
           drawDock?.activate(available.viewport.id);
@@ -1899,6 +2403,19 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     }
     const fitBtn=el('ed-fit');if(fitBtn)fitBtn.onclick=fitView;
     el<HTMLInputElement>('ed-grid').onchange=e=>{showGrid=(e.target as HTMLInputElement).checked;renderCanvas();};
+    const uvBtn=target.element<HTMLButtonElement>('ed-uv-wireframe');
+    if(uvBtn){
+      uvBtn.setAttribute('aria-pressed',String(showUvWireframe));
+      uvBtn.classList.toggle('active',showUvWireframe);
+      uvBtn.onclick=()=>{
+        showUvWireframe=!showUvWireframe;
+        for(const item of tabs.values()){
+          const btn=item.viewport.element<HTMLButtonElement>('ed-uv-wireframe');
+          if(btn){btn.setAttribute('aria-pressed',String(showUvWireframe));btn.classList.toggle('active',showUvWireframe);}
+          scheduleCanvas(item.viewport,item);
+        }
+      };
+    }
     const toggleBarMenu=(menuId:string)=>{
       const node=el(menuId),next=!node.hidden;
       closePalPopovers();
@@ -2031,30 +2548,12 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       return {data:out,w:dw,h:dh};
     };
     const resamplePixels=(src:Uint8ClampedArray<ArrayBuffer>,sw:number,sh:number,dw:number,dh:number,algo:string):Uint8ClampedArray<ArrayBuffer>=>{
-      let cur:Uint8ClampedArray=src,cw=sw,ch=sh;
+      let cur=src,cw=sw,ch=sh;
       if(algo==='epx'||algo==='eagle'){
         const fn=algo==='epx'?epx2x:eagle2x;
         while(cw*2<=dw&&ch*2<=dh){const r=fn(cur,cw,ch);cur=r.data;cw=r.w;ch=r.h;}
       }
-      if(cw===dw&&ch===dh)return new Uint8ClampedArray(cur);
-      const out=new Uint8ClampedArray(dw*dh*4);
-      if(algo==='bilinear'){
-        const c1=document.createElement('canvas');c1.width=cw;c1.height=ch;
-        c1.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(cur),cw,ch),0,0);
-        const c2=document.createElement('canvas');c2.width=dw;c2.height=dh;
-        const ctx2=c2.getContext('2d')!;ctx2.imageSmoothingEnabled=true;ctx2.imageSmoothingQuality='high';
-        ctx2.drawImage(c1,0,0,dw,dh);
-        return new Uint8ClampedArray(ctx2.getImageData(0,0,dw,dh).data);
-      }
-      for(let y=0;y<dh;y++){
-        const sy=Math.min(ch-1,Math.floor((y*ch)/dh));
-        for(let x=0;x<dw;x++){
-          const sx=Math.min(cw-1,Math.floor((x*cw)/dw));
-          const si=(sy*cw+sx)*4,di=(y*dw+x)*4;
-          out[di]=cur[si];out[di+1]=cur[si+1];out[di+2]=cur[si+2];out[di+3]=cur[si+3];
-        }
-      }
-      return out;
+      return timeline.resample(cur,cw,ch,dw,dh,algo==='bilinear'?'bilinear':'nearest');
     };
     const spriteSizeDialog=()=>{
       closePalPopovers();
@@ -2063,14 +2562,15 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const wIn=el<HTMLInputElement>('ss-w'),hIn=el<HTMLInputElement>('ss-h');
       const pwIn=el<HTMLInputElement>('ss-pw'),phIn=el<HTMLInputElement>('ss-ph');
       const lock=el<HTMLInputElement>('ss-lock');
+      wIn.max=hIn.max=String(timeline.maxCanvasSide);
       wIn.value=String(width);hIn.value=String(height);
       pwIn.value='100';phIn.value='100';
       const syncFromPx=(changed:'w'|'h')=>{
-        let nw=Math.max(1,Math.min(2048,Math.round(Number(wIn.value)||width)));
-        let nh=Math.max(1,Math.min(2048,Math.round(Number(hIn.value)||height)));
+        let nw=Math.round(Number(wIn.value||width));
+        let nh=Math.round(Number(hIn.value||height));
         if(lock.checked){
-          if(changed==='w'){nh=Math.max(1,Math.min(2048,Math.round(nw*(height/width))));hIn.value=String(nh);}
-          else{nw=Math.max(1,Math.min(2048,Math.round(nh*(width/height))));wIn.value=String(nw);}
+          if(changed==='w'){nh=Math.max(1,Math.round(nw*(height/width)));hIn.value=String(nh);}
+          else{nw=Math.max(1,Math.round(nh*(width/height)));wIn.value=String(nw);}
         }
         pwIn.value=String(Math.round((nw/width)*100));
         phIn.value=String(Math.round((nh/height)*100));
@@ -2080,8 +2580,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
         const ph=Math.max(1,Math.min(10000,Number(phIn.value)||100));
         const p=changed==='w'?pw:ph;
         if(lock.checked){pwIn.value=String(p);phIn.value=String(p);}
-        const nw=Math.max(1,Math.min(2048,Math.round(width*((lock.checked?p:pw)/100))));
-        const nh=Math.max(1,Math.min(2048,Math.round(height*((lock.checked?p:ph)/100))));
+        const nw=Math.max(1,Math.round(width*((lock.checked?p:pw)/100)));
+        const nh=Math.max(1,Math.round(height*((lock.checked?p:ph)/100)));
         wIn.value=String(nw);hIn.value=String(nh);
       };
       wIn.oninput=()=>syncFromPx('w');hIn.oninput=()=>syncFromPx('h');
@@ -2089,16 +2589,23 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       el('ss-close').onclick=()=>dlg.close();
       el('ss-cancel').onclick=()=>dlg.close();
       el('ss-ok').onclick=()=>{
-        const nw=Math.max(1,Math.min(2048,Math.round(Number(wIn.value)||width)));
-        const nh=Math.max(1,Math.min(2048,Math.round(Number(hIn.value)||height)));
+        const nw=Math.round(Number(wIn.value||width)),nh=Math.round(Number(hIn.value||height));
+        if(nw===width&&nh===height){dlg.close();return;}
         const algo=el<HTMLSelectElement>('ss-algo').value;
+        const sizes=doc.buffers.map(buffer=>({
+          width:Math.max(1,Math.round(buffer.width*nw/width)),height:Math.max(1,Math.round(buffer.height*nh/height))
+        }));
+        try{
+          timeline.checkCanvas(nw,nh);
+          for(const size of sizes)timeline.checkCanvas(size.width,size.height);
+          timeline.checkPixelGrowth({buffers:[]},sizes.reduce((total,size)=>total+size.width*size.height*4,0));
+        }catch(error){dlg.close();showError(error);return;}
         dlg.close();
-        if(nw===width&&nh===height)return;
         cancelLevelsPreview();pushFullUndo();
-        for(const buffer of doc.buffers){
-          const bw=Math.max(1,Math.round(buffer.width*nw/width)),bh=Math.max(1,Math.round(buffer.height*nh/height));
-          buffer.rgba=resamplePixels(buffer.rgba,buffer.width,buffer.height,bw,bh,algo);buffer.width=bw;buffer.height=bh;
-        }
+        doc.buffers=doc.buffers.map((buffer,index)=>{
+          const size=sizes[index];
+          return {...buffer,...size,rgba:resamplePixels(buffer.rgba,buffer.width,buffer.height,size.width,size.height,algo)};
+        });
         for(const cel of doc.cels){cel.x=Math.round(cel.x*nw/width);cel.y=Math.round(cel.y*nh/height);}
         resizeCanvas(nw,nh,0,0);selection=null;
         renderLayers();renderFrames();fitView();renderAll();
@@ -2114,11 +2621,11 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const dlg=el<HTMLDialogElement>('canvas-size-dialog');
       const wIn=el<HTMLInputElement>('cs-w'),hIn=el<HTMLInputElement>('cs-h');
       const lIn=el<HTMLInputElement>('cs-left'),tIn=el<HTMLInputElement>('cs-top'),rIn=el<HTMLInputElement>('cs-right'),bIn=el<HTMLInputElement>('cs-bottom');
+      wIn.max=hIn.max=String(timeline.maxCanvasSide);
       wIn.value=String(width);hIn.value=String(height);
       lIn.value='0';tIn.value='0';rIn.value='0';bIn.value='0';
       const syncBordersFromSize=()=>{
-        const nw=Math.max(1,Math.min(2048,Math.round(Number(wIn.value)||width)));
-        const nh=Math.max(1,Math.min(2048,Math.round(Number(hIn.value)||height)));
+        const nw=Math.round(Number(wIn.value||width)),nh=Math.round(Number(hIn.value||height));
         const dw=nw-width,dh=nh-height;
         const left=csAnchorX===0?0:csAnchorX===1?Math.floor(dw/2):dw;
         const top=csAnchorY===0?0:csAnchorY===1?Math.floor(dh/2):dh;
@@ -2128,8 +2635,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const syncSizeFromBorders=()=>{
         const left=Math.round(Number(lIn.value)||0),right=Math.round(Number(rIn.value)||0);
         const top=Math.round(Number(tIn.value)||0),bottom=Math.round(Number(bIn.value)||0);
-        wIn.value=String(Math.max(1,Math.min(2048,width+left+right)));
-        hIn.value=String(Math.max(1,Math.min(2048,height+top+bottom)));
+        wIn.value=String(width+left+right);
+        hIn.value=String(height+top+bottom);
       };
       for(const abtn of Array.from(document.querySelectorAll<HTMLButtonElement>('#cs-anchor button'))){
         abtn.classList.toggle('active',Number(abtn.dataset.ax)===csAnchorX&&Number(abtn.dataset.ay)===csAnchorY);
@@ -2147,10 +2654,10 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       el('cs-cancel').onclick=()=>dlg.close();
       el('cs-ok').onclick=()=>{
         const left=Math.round(Number(lIn.value)||0),top=Math.round(Number(tIn.value)||0);
-        const nw=Math.max(1,Math.min(2048,Math.round(Number(wIn.value)||width)));
-        const nh=Math.max(1,Math.min(2048,Math.round(Number(hIn.value)||height)));
+        const nw=Math.round(Number(wIn.value||width)),nh=Math.round(Number(hIn.value||height));
         dlg.close();
         if(nw===width&&nh===height&&left===0&&top===0)return;
+        try{timeline.checkCanvas(nw,nh);}catch(error){showError(error);return;}
         cancelLevelsPreview();pushFullUndo();
         resizeCanvas(nw,nh,left,top);selection=null;
         renderLayers();renderFrames();fitView();renderAll();
@@ -2212,7 +2719,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     bindPop('ed-pal-preset-btn','ed-pal-preset-menu');
     bindPop('ed-pal-menu-btn','ed-pal-menu');
     window.addEventListener('click',e=>{
-      if(!(e.target as HTMLElement|null)?.closest?.('.pal-pop-wrap,.bar-pop-wrap'))closePalPopovers();
+      if(!(e.target as HTMLElement|null)?.closest?.('.pal-pop-wrap,.bar-pop-wrap,.ed-ctx-menu,.ed-float-popover,#ed-onion-popover-btn,#ed-tags-popover-btn,#ed-layer-more-btn'))closePalPopovers();
     });
     el('ed-pal-sort-hue').onclick=()=>{
       const cols=getActivePalette();
@@ -2312,7 +2819,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const mode=el<HTMLSelectElement>('ed-palswap-mode').value;
       const scope=el<HTMLSelectElement>('ed-palswap-scope').value;
       if(!writable())return;cancelLevelsPreview();pushUndo();
-      const pixels=activePixels();EditorCore.mapPalette(pixels,width,height,palColors,mode,(x,y)=>scope!=='selection'||inSelection(x,y));writePixels(pixels);
+      const pixels=activePixels();EditorCore.mapPalette(pixels,width,height,palColors,mode,(x,y)=>scope!=='selection'||inSelection(x,y));
+      if(!writePixels(pixels))return;
       renderLayers();renderFrames();renderAll();
     };
     el('ed-anim-play').onclick=()=>{
@@ -2327,6 +2835,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     el('ed-anim-onion').onclick=()=>{
       onionSkin=!onionSkin;
       el('ed-anim-onion').setAttribute('aria-pressed',String(onionSkin));
+      const onionPop=document.getElementById('ed-onion-popover-btn');
+      if(onionPop)onionPop.classList.toggle('active',onionSkin);
       renderCanvas();
     };
     el<HTMLInputElement>('ed-anim-ft').onchange=e=>{
@@ -2345,8 +2855,14 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       editStructure(()=>{timeline.removeFrame(doc,frameId());activeFrame=Math.max(0,activeFrame-1);});
     };
     renderPaletteUI();
-    el('ed-undo').onclick=undo;
-    el('ed-redo').onclick=redo;
+    el('ed-undo').onclick=()=>{
+      if(activeCanvasKind==='model-view'&&activeModelViewId&&modelCommandHandler){void modelCommandHandler('undo',activeModelViewId);syncButtons();return;}
+      undo();
+    };
+    el('ed-redo').onclick=()=>{
+      if(activeCanvasKind==='model-view'&&activeModelViewId&&modelCommandHandler){void modelCommandHandler('redo',activeModelViewId);syncButtons();return;}
+      redo();
+    };
     el('ed-clear-sel').onclick=deselect;
     el('ed-recolor-pick').onclick=()=>{el<HTMLInputElement>('ed-recolor-src').value=color;updateRecolorCount();};
     el<HTMLInputElement>('ed-recolor-src').oninput=updateRecolorCount;
@@ -2367,7 +2883,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const tol=Number(el<HTMLInputElement>('ed-merge-tol').value)||18;
       const res=computeColorMerge(activePixels(),tol);
       if(res.after>=res.before)return;
-      if(!writable())return;pushUndo();writePixels(res.out);
+      if(!writable())return;pushUndo();if(!writePixels(res.out))return;
       renderAll();
       updateMergeStat();
     };
@@ -2378,8 +2894,10 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     el('ed-layer-dup').onclick=()=>{
       const src=activeDef();if(!src||src.kind==='group')return;
       editStructure(()=>{
+        const cels=doc.cels.filter(item=>item.layerId===src.id);
+        timeline.checkPixelGrowth(doc,cels.reduce((total,cel)=>total+getBuffer(cel.bufferId)!.rgba.byteLength,0));
         const id=uid('layer');timeline.addLayer(doc,{...src,id,name:t('editor.layer.copyName',{name:src.name})});
-        for(const cel of doc.cels.filter(item=>item.layerId===src.id)){
+        for(const cel of cels){
           const old=getBuffer(cel.bufferId)!,bufferId=uid('buffer');doc.buffers.push({...old,id:bufferId,rgba:old.rgba.slice()});doc.cels.push({...cel,layerId:id,bufferId});
         }
         activeLayerId=id;
@@ -2412,6 +2930,13 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     el<HTMLInputElement>('ed-layer-opacity').onchange=()=>{opacityUndoSaved=false;flushHistory();refreshTimeline();};
     el('ed-close').onclick=()=>close();
     el('ed-save').onclick=async()=>{
+      if(activeCanvasKind==='model-view'&&activeModelViewId&&modelCommandHandler){
+        const btn=el<HTMLButtonElement>('ed-save');btn.disabled=true;
+        try{await modelCommandHandler('save',activeModelViewId);}catch(error){showError(error);}
+        finally{btn.disabled=false;syncButtons();}
+        return;
+      }
+      if(activeCanvasKind==='model-view')return;
       if(!currentKey)return;
       const tab=tabs.get(currentKey)!;if(tab.busy)return;
       cancelLevelsPreview();
@@ -2419,7 +2944,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       try{await saveTabByKey(currentKey);}catch(error){showError(error);}
       finally{btn.disabled=false;}
     };
-    el('ed-save-as').onclick=()=>{const tab=tabs.get(currentKey);if(tab&&tab.source!=='project'){finishFloating(true);saveCurrentTab();void saveLocalTab(tab,true).catch(showError);}};
+    el('ed-save-as').onclick=()=>{const tab=tabs.get(currentKey);if(tab&&tab.source!=='project'&&finishFloating(true)){saveCurrentTab();void saveLocalTab(tab,true).catch(showError);}};
     el('ed-mode-switch').onclick=()=>{const tab=tabs.get(currentKey);if(!tab?.project)return;
       if(tab.mode==='raw'&&!tab.project.exists){tab.mode='project';markDirty();syncButtons();return;}
       void tab.project.reopen(tab.key,tab.mode==='project'?'raw':'project').catch(showError);
@@ -2528,13 +3053,13 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     }
   }
   function deselect(){
-    cancelViewportGesture();finishFloating(true);
+    cancelViewportGesture();if(!finishFloating(true))return;
     if(referenceClipboard||overlayReference()){referenceSelection=null;renderAll();return;}
     setSelection(null);
   }
   function selectionCommand(command:'all'|'invert'|'expand'|'contract'|'border'){
     if(!currentKey)return;
-    cancelViewportGesture();finishFloating(true);
+    cancelViewportGesture();if(!finishFloating(true))return;
     const reference=referenceClipboard||overlayReference(),data=reference?referenceData():null;
     if(reference&&!data)return;
     const w=data?.width??width,h=data?.height??height,source=reference?referenceSelection:selection;
@@ -2548,7 +3073,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const item=floating;
       const cell={layerId:activeLayerId,frameId:frameId()};
       if(item.source){
-        pushUndo(cell);writePixels(EditorCore.discardFloatingPixels(activePixels(),width,item.source));selection=null;
+        pushUndo(cell);if(!writePixels(EditorCore.discardFloatingPixels(activePixels(),width,item.source)))return false;
+        selection=null;
       }else{
         flushHistory();tabs.get(currentKey)?.history.push({kind:'floating',before:item,after:null,cell});
       }
@@ -2563,7 +3089,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const offset=((bbox.y+row)*width+bbox.x+col)*4;
       if(pixels[offset+3]){pixels.fill(0,offset,offset+4);changed=true;}
     }
-    if(changed){pushUndo();writePixels(pixels);refreshTimeline();}
+    if(changed){pushUndo();if(!writePixels(pixels))return false;refreshTimeline();}
     return changed;
   }
   function confirmStagedGesture(){
@@ -2587,7 +3113,11 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   function bindViewportInput(target:EditorCore.Viewport,tab:TabState){
     const {stage,canvas:cv,reference}=target,signal=target.events.signal;
     const focus=()=>{
-      if(target!==viewport)drawDock?.activate(target.id);
+      if(target!==viewport||activeCanvasKind!=='document'){
+        activeCanvasKind='document';activeModelViewId=null;
+        drawDock?.activate(target.id);
+        syncButtons();
+      }
       return target===viewport;
     };
     const zoomPointer=(event:PointerEvent)=>{
@@ -2611,14 +3141,17 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       event.preventDefault();
       if(!event.deltaY)return;
       if(shortcuts?.bindings['brush.wheelMod']===eventCombo(event)){adjustBrush(event.deltaY<0?1:-1);return;}
-      target.wheelSteps+=event.deltaY<0?1:-1;target.wheelAnchor={x:event.clientX,y:event.clientY,reference:event.target===reference};scheduleCanvas(target,tab);
+      if(target.panStart||target.pointer)return;
+      const next=(target.targetZoom??target.zoom)*Math.exp(-EditorCore.wheelPixels(event)*0.0022);
+      smoothZoom(Math.max(MIN_ZOOM,Math.min(32,next)),{x:event.clientX,y:event.clientY,reference:event.target===reference});
     },{passive:false,signal});
     stage.addEventListener('scroll',()=>scheduleCanvas(target,tab),{passive:true,signal});
     stage.addEventListener('pointerdown',event=>{
       const selected=pointerTool(target,event);
-      if(selected==='hand'&&(event.button===0||event.button===1)){
+      if(selected==='hand'&&!target.panStart&&!target.pointer&&(event.button===0||event.button===1)){
         event.preventDefault();
-        stage.setPointerCapture(event.pointerId);
+        stopZoom(target);
+        try{stage.setPointerCapture(event.pointerId);}catch{}
         target.panStart={pointer:event.pointerId,x:event.clientX,y:event.clientY,ox:target.panX,oy:target.panY};
         stage.classList.add('panning');
       }
@@ -2633,10 +3166,15 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       target.wrap.style.transform=`translate(${target.panX}px,${target.panY}px)`;
       scheduleCanvas(target,tab);
     },{signal});
-    stage.addEventListener('lostpointercapture',event=>{
+    const endPan=(event:PointerEvent)=>{
       if(target.panStart?.pointer!==event.pointerId)return;
-      target.panStart=null;stage.classList.remove('panning');cursor(event);scheduleCanvas(target,tab);
-    },{signal});
+      target.panStart=null;
+      if(stage.hasPointerCapture(event.pointerId))try{stage.releasePointerCapture(event.pointerId);}catch{}
+      stage.classList.remove('panning');cursor(event);scheduleCanvas(target,tab);
+    };
+    stage.addEventListener('pointerup',endPan,{signal});
+    stage.addEventListener('pointercancel',endPan,{signal});
+    stage.addEventListener('lostpointercapture',endPan,{signal});
     stage.addEventListener('pointerleave',()=>target.hideCursor(),{signal});
     stage.addEventListener('pointercancel',()=>target.hideCursor(),{signal});
     stage.addEventListener('contextmenu',event=>{if(tool==='zoom')event.preventDefault();},{signal});
@@ -2647,10 +3185,18 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(selected==='zoom')zoomPointer(event);
       else if(selected!=='hand')startReferencePointer(event,true,target);
     };
-    reference.onpointermove=event=>{if(target===viewport)updateReferencePointer(event,true,target);};
-    reference.onpointerup=event=>{if(target===viewport)releaseReferenceGesture(event,true,target);target.pointer=undefined;};
+    reference.onpointermove=event=>{
+      if(target===viewport&&(!target.pointer||target.pointer.id===event.pointerId)&&
+        (!target.pointer||event.pointerType!=='pen'||EditorCore.pointerContact(event)))
+        updateReferencePointer(event,true,target);
+    };
+    reference.onpointerup=event=>{
+      if(target.pointer?.id!==event.pointerId)return;
+      if(target===viewport)releaseReferenceGesture(event,true,target);
+      target.pointer=undefined;
+    };
     reference.onlostpointercapture=reference.onpointercancel=event=>{
-      if(!target.pointer&&event.type==='lostpointercapture')return;
+      if(target.pointer?.id!==event.pointerId||target.pointer.target!==reference)return;
       target.pointer=undefined;if(target===viewport)cancelViewportGesture();
     };
     reference.ondblclick=()=>{if(target===viewport&&referenceGesture?.tool==='polygonLasso'&&referenceGesture.points.length>=3)finishReferenceGesture();};
@@ -2671,44 +3217,77 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(mirrorFlags.y&&(near(Math.max(ox+6,Math.min(ox+w-6,bx0+6)),ayPx)||near(Math.max(ox+6,Math.min(ox+w-6,bx0+bw0-6)),ayPx)))return 'y';
       return null;
     };
+    let draggingBounds:{layerId:string;corner:'nw'|'ne'|'sw'|'se';before:Doc;orig:Rect}|null=null;
+    let draggingComposite:{layerId:string;before:Doc;startX:number;startY:number;lastDx:number;lastDy:number}|null=null;
+    const hitBoundsHandle=(event:PointerEvent):{layerId:string;corner:'nw'|'ne'|'sw'|'se';orig:Rect}|null=>{
+      const layer=typeof activeDef==='function'?activeDef():null;
+      if(!layer?.bounds||!writable())return null;
+      const rect=target.plane.getBoundingClientRect(),zoom=target.zoom;
+      const w=Math.max(1,Math.round(width*zoom)),h=Math.max(1,Math.round(height*zoom));
+      const cols=tileFlags.x?3:1,rows=tileFlags.y?3:1;
+      const ox=Math.floor(cols/2)*w,oy=Math.floor(rows/2)*h;
+      const cx=event.clientX-rect.left,cy=event.clientY-rect.top;
+      const b=layer.bounds;
+      const bx=ox+b.x*zoom,by=oy+b.y*zoom,bw=b.w*zoom,bh=b.h*zoom;
+      const corners:Array<['nw'|'ne'|'sw'|'se',number,number]>=[['nw',bx,by],['ne',bx+bw,by],['sw',bx,by+bh],['se',bx+bw,by+bh]];
+      for(const [corner,hx,hy] of corners){
+        if(Math.hypot(cx-hx,cy-hy)<=9)return {layerId:layer.id,corner,orig:{...b}};
+      }
+      return null;
+    };
     cv.onpointerdown=event=>{
-      if(!focus())return;
+      if(!focus()||target.pointer||target.panStart)return;
       const referenceSurface=overlayReference(),selected=pointerTool(target,event,referenceSurface);
       if(selected==='zoom'){zoomPointer(event);return;}
       if(selected==='hand'||event.button!==0)return;
       if(referenceSurface){startReferencePointer(event,false,target);return;}
       referenceClipboard=false;
       closePixelFilters();
-      event.preventDefault();cv.setPointerCapture(event.pointerId);target.pointer={target:cv,id:event.pointerId};
+      stopZoom(target);
+      event.preventDefault();
+      try{cv.setPointerCapture(event.pointerId);}catch{}
+      target.pointer={target:cv,id:event.pointerId};
       target.inkInside=true;shiftDown=event.shiftKey;
       const pt=pointOf(event,target,activeView());
       if(selected==='eyedropper'){
         target.pickPointer=event.pointerId;
         pickCanvasColor(pt);scheduleCanvas(target,tab);return;
       }
+      const bh=hitBoundsHandle(event);
+      if(bh){pushFullUndo();draggingBounds={...bh,before:timeline.snapshot(doc,false)};return;}
       const mh=hitMirrorHandle(event);
       if(mh){draggingMirror=mh;return;}
-      if(floating&&!EditorCore.floatingContains(floating,pt.x,pt.y))finishFloating(true);
+      if(floating&&!EditorCore.floatingContains(floating,pt.x,pt.y)&&!finishFloating(true))return;
       if(tool==='move'){
-        if(!floating&&(!selection||!inSelection(pt.x,pt.y)))return;
+        if(!floating&&(!selection||!inSelection(pt.x,pt.y))){
+          const cur=typeof activeDef==='function'?activeDef():null;
+          if(cur&&(cur.bounds||doc.layers.some(c=>c.parentId===cur.id))&&writable()){
+            pushFullUndo();
+            draggingComposite={layerId:cur.id,before:timeline.snapshot(doc,false),startX:pt.x,startY:pt.y,lastDx:0,lastDy:0};
+          }
+          return;
+        }
         const item=beginFloating();if(item)moveOrigin={x:pt.x-item.x,y:pt.y-item.y};return;
       }
       if(tool==='fill'){cancelLevelsPreview();floodFill(pt.x,pt.y);return;}
       if(!EditorCore.isSelectionTool(tool)&&!writable())return;
       const startPoint=pointOf(event,target,activeView(),wrapGesture());
       if(gesture&&(polygonTool()||tool==='curve'&&gesture.fixedEnd)){
+        gesture.pointerId=event.pointerId;
         if(tool==='curve'&&gesture.firstControl)gesture.placingSecondControl=true;
         updateGesture(startPoint);return;
       }
       cancelLevelsPreview();
-      gesture={start:startPoint,points:polygonTool()?[startPoint]:[],before:selection,mode:selectionModeFor(event),seed:Math.floor(Math.random()*4294967296)};
+      gesture={pointerId:event.pointerId,start:startPoint,points:polygonTool()?[startPoint]:[],before:selection,mode:selectionModeFor(event),seed:Math.floor(Math.random()*4294967296)};
       const start=event.shiftKey&&(tool==='pencil'||tool==='eraser')?currentAnchor():null;
       if(start)gesture.points.push(start);
       updateGesture(startPoint);
     };
     cv.onpointermove=event=>{
       if(target!==viewport)return;
-      if(target.pickPointer===event.pointerId&&!event.buttons){target.pickPointer=undefined;return;}
+      if(target.pointer&&target.pointer.id!==event.pointerId)return;
+      if(target.pointer&&event.pointerType==='pen'&&!EditorCore.pointerContact(event))return;
+      if(target.pickPointer===event.pointerId&&!EditorCore.pointerContact(event))return;
       if(target.pickPointer===event.pointerId){pickCanvasColor(pointOf(event,target,activeView()));return;}
       if(overlayReference()){updateReferencePointer(event,false,target);return;}
       if(target.panStart)return;
@@ -2716,6 +3295,32 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       target.inkInside=event.clientX>=rect.left&&event.clientX<rect.right&&event.clientY>=rect.top&&event.clientY<rect.bottom;
       const nextAlt=event.altKey&&!event.getModifierState('AltGraph');
       if(altDown!==nextAlt){altDown=nextAlt;scheduleCanvas(target,tab);}
+      if(draggingBounds){
+        const ptB=pointOf(event,target,activeView());
+        const layer=doc.layers.find(l=>l.id===draggingBounds!.layerId);
+        if(layer){
+          const o=draggingBounds.orig;
+          let x1=o.x,y1=o.y,x2=o.x+o.w,y2=o.y+o.h;
+          if(draggingBounds.corner.includes('w'))x1=Math.min(x2-1,ptB.x);
+          if(draggingBounds.corner.includes('e'))x2=Math.max(x1+1,ptB.x+1);
+          if(draggingBounds.corner.includes('n'))y1=Math.min(y2-1,ptB.y);
+          if(draggingBounds.corner.includes('s'))y2=Math.max(y1+1,ptB.y+1);
+          timeline.setLayerBounds(doc,layer.id,{x:x1,y:y1,w:x2-x1,h:y2-y1},layer.clipChildren);
+          markDirty();renderLayers();renderCanvas();
+        }
+        return;
+      }
+      if(draggingComposite){
+        const ptC=pointOf(event,target,activeView());
+        const dx=ptC.x-draggingComposite.startX-draggingComposite.lastDx;
+        const dy=ptC.y-draggingComposite.startY-draggingComposite.lastDy;
+        if(dx||dy){
+          draggingComposite.lastDx+=dx;draggingComposite.lastDy+=dy;
+          timeline.translateLayerSubtree(doc,draggingComposite.layerId,dx,dy,frameId());
+          markDirty();renderCanvas();
+        }
+        return;
+      }
       if(draggingMirror){
         const rect=target.plane.getBoundingClientRect(),zoom=target.zoom;
         const w=Math.max(1,Math.round(width*zoom)),h=Math.max(1,Math.round(height*zoom));
@@ -2737,14 +3342,18 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       }
       const pt=pointOf(event,target,activeView()),hover=target.hover;
       if(floating&&moveOrigin){floating.x=pt.x-moveOrigin.x;floating.y=pt.y-moveOrigin.y;renderCanvas();return;}
-      if(gesture){updateGesture(pointOf(event,target,activeView(),wrapGesture()));return;}
+      if(gesture){
+        if(gesture.pointerId===event.pointerId||!target.pointer&&(polygonTool()||tool==='curve'))
+          updateGesture(pointOf(event,target,activeView(),wrapGesture()));
+        return;
+      }
       if(!hover||hover.x!==pt.x||hover.y!==pt.y||shiftDown!==event.shiftKey){
         target.hover=pt;shiftDown=event.shiftKey;
         scheduleCanvas();syncButtons();
       }
     };
     cv.onpointerup=event=>{
-      if(target!==viewport)return;
+      if(target!==viewport||target.pointer?.id!==event.pointerId)return;
       target.pointer=undefined;
       if(target.pickPointer===event.pointerId){target.pickPointer=undefined;return;}
       if(referenceGesture){releaseReferenceGesture(event,false,target);return;}
@@ -2762,6 +3371,15 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
         }
         confirmGesture(target);return;
       }
+      if(draggingBounds){
+        flushHistory();
+        draggingBounds=null;renderLayers();renderAll();syncButtons();return;
+      }
+      if(draggingComposite){
+        if(draggingComposite.lastDx||draggingComposite.lastDy)flushHistory();
+        else pending=null;
+        draggingComposite=null;renderLayers();renderAll();syncButtons();return;
+      }
       if(draggingMirror){draggingMirror=null;return;}
     };
     cv.ondblclick=event=>{
@@ -2770,8 +3388,13 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       else if(gesture&&polygonTool()){event.preventDefault();confirmStagedGesture();}
     };
     cv.onlostpointercapture=cv.onpointercancel=event=>{
-      if(!target.pointer&&event.type==='lostpointercapture')return;
-      target.pointer=undefined;target.pickPointer=undefined;if(target===viewport)cancelViewportGesture();
+      if(target.pointer?.id!==event.pointerId||target.pointer.target!==cv)return;
+      target.pointer=undefined;target.pickPointer=undefined;
+      if(target===viewport){
+        if(gesture?.pointerId===event.pointerId&&!EditorCore.isSelectionTool(tool))confirmGesture(target);
+        cancelViewportGesture();
+      }
+      if(cv.hasPointerCapture(event.pointerId))try{cv.releasePointerCapture(event.pointerId);}catch{}
     };
     cv.onpointerleave=()=>{target.inkInside=false;target.inkPreview=undefined;target.hideCursor();if(target.hover){target.hover=null;if(target===viewport)syncButtons();}scheduleCanvas(target,tab);};
   }
@@ -2803,7 +3426,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       altDown=nextAlt;altGraphDown=nextAltGraph;shiftDown=nextShift;
       if(changed)refreshPointerTools();
     };
-    window.addEventListener('blur',clearPointerTools);
+    window.addEventListener('blur',()=>{clearPointerTools();closePalPopovers();});
     document.addEventListener('focusin',()=>{if(editorInputBlocked())clearPointerTools();});
     document.addEventListener('visibilitychange',()=>{
       if(document.hidden)clearPointerTools();
@@ -2818,7 +3441,32 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(altGraphDown)return;
       const combo=eventCombo(event),bindings=shortcuts?.bindings;
       const id=combo?(Object.keys(bindings??{}).find(key=>bindings?.[key]===combo)??(combo==='Ctrl+Shift+Z'&&bindings?.['edit.redo']==='Ctrl+Y'?'edit.redo':undefined)):undefined;
-      if(id==='file.new'||id==='edit.keybindings'){event.preventDefault();if(id==='file.new')newFileHandler?.();else void openShortcuts();return;}
+      if(id==='file.new'||!bindings&&combo==='Ctrl+N'){
+        event.preventDefault();
+        if(window.creatorWorkspace)void window.creatorWorkspace.openStandalone('model-dialog');
+        else newFileHandler?.();
+        return;
+      }
+      if(combo==='Ctrl+Shift+M'&&window.creatorWorkspace){
+        event.preventDefault();
+        void window.creatorWorkspace.openStandalone('preset');
+        return;
+      }
+      if(id==='edit.keybindings'){event.preventDefault();void openShortcuts();return;}
+      if(activeCanvasKind==='model-view'&&activeModelViewId&&modelCommandHandler){
+        const modelAction=id==='edit.undo'||combo==='Ctrl+Z'?'undo'
+          :id==='edit.redo'||combo==='Ctrl+Y'||combo==='Ctrl+Shift+Z'?'redo'
+          :id==='file.save'||combo==='Ctrl+S'?'save'
+          :event.key==='Delete'?'delete'
+          :null;
+        if(modelAction){
+          event.preventDefault();
+          void modelCommandHandler(modelAction,activeModelViewId);
+          syncButtons();
+          return;
+        }
+      }
+      if(activeCanvasKind==='model-view')return;
       if(!currentKey)return;
       if(event.key==='Escape'&&(referenceGesture||gesture||floating)){
         event.preventDefault();closeToolDrawer();cancelViewportGesture();finishFloating(false);return;
@@ -2840,7 +3488,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(id.startsWith('tool.')){setTool(id.slice(5) as Tool);showToolDrawer(EditorCore.toolMetadata[tool].slot);return;}
       if(id.startsWith('view.zoom')){
         const point=viewport?.cursorPoint;
-        applyZoom(2**(Number(id.slice(-1))-1),point?{...point,reference:viewport?.cursorReference&&compareMode==='side'}:undefined);
+        smoothZoom(2**(Number(id.slice(-1))-1),point?{...point,reference:viewport?.cursorReference&&compareMode==='side'}:undefined);
         return;
       }
       switch(id){
@@ -2891,6 +3539,8 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     }
     saveCurrentTab();
     const loadedRef=options.refUrl?await loadImage(options.refUrl).catch(()=>null):null;
+    const retained=retainedModelPixels.get(options.key);
+    const snapshot=retained??options.initialDocument??(mode==='project'?options.project?.snapshot:undefined);
     let w=16,h=16,initFrames:Layer[][]=[];
     let initFrameTime=4;
     let hasAnimMeta=false;
@@ -2900,12 +3550,14 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
         if(parsed?.animation){hasAnimMeta=true;if(typeof parsed.animation.frametime==='number')initFrameTime=parsed.animation.frametime;}
       }catch{}
     }
-    if(options.srcUrl){
+    if(!snapshot&&options.srcUrl){
       const img=await loadImage(options.srcUrl);
       const iw=img.naturalWidth||16,ih=img.naturalHeight||16;
       if(hasAnimMeta&&ih>iw&&ih%iw===0){
         w=iw;h=iw;
         const count=ih/iw;
+        timeline.checkCanvas(w,h);
+        timeline.checkPixelGrowth({buffers:[]},w*h*count*4);
         const off=document.createElement('canvas');off.width=w;off.height=h;
         const ctx=off.getContext('2d')!;
         for(let f=0;f<count;f++){
@@ -2914,13 +3566,16 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
         }
       }else{
         w=iw;h=ih;
+        timeline.checkCanvas(w,h);
         const off=document.createElement('canvas');off.width=w;off.height=h;
         const ctx=off.getContext('2d')!;ctx.drawImage(img,0,0);
         initFrames.push([{id:1,name:t('editor.layer.first'),visible:true,opacity:1,pixels:new Uint8ClampedArray(ctx.getImageData(0,0,w,h).data)}]);
       }
-    }else{
-      w=Math.max(1,Math.min(4096,Math.round(options.initWidth||loadedRef?.naturalWidth||16)));
-      h=Math.max(1,Math.min(4096,Math.round(options.initHeight||loadedRef?.naturalHeight||16)));
+    }else if(!snapshot){
+      w=options.initWidth??loadedRef?.naturalWidth??16;
+      h=options.initHeight??loadedRef?.naturalHeight??16;
+      if(options.nativeTextureProject)timeline.checkNewCanvas(w,h);
+      else timeline.checkCanvas(w,h);
       const px=new Uint8ClampedArray(w*h*4);
       if(options.initBg&&/^#[0-9a-fA-F]{6}$/.test(options.initBg)){
         const [r,g,b]=hexToRgb(options.initBg);
@@ -2929,22 +3584,23 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       initFrames.push([{id:1,name:t('editor.layer.first'),visible:true,opacity:1,pixels:px}]);
     }
     let durations=initFrames.map(()=>initFrameTime*50);
-    if(hasAnimMeta&&options.onSaveMeta){
+    if(!snapshot&&hasAnimMeta&&options.onSaveMeta){
       const parsed=await invoke<{frameOrder:number[];frameDurationsMs:number[]}>('mcmeta:read',options.key,initFrames.length).catch(()=>null);
       if(parsed?.frameOrder.length){initFrames=parsed.frameOrder.map(index=>initFrames[index]);durations=parsed.frameDurationsMs;}
     }
-    const snapshot=options.initialDocument??(mode==='project'?options.project?.snapshot:undefined);
     const initialDoc=snapshot?.doc??EditorCore.projectFrames(initFrames,w,h,initFrameTime*50);
     if(!snapshot)initialDoc.frames.forEach((frame,index)=>{frame.durationMs=durations[index];});
     else{
       w=initialDoc.width;h=initialDoc.height;
       for(const items of [initialDoc.layers,initialDoc.frames,initialDoc.tags,initialDoc.buffers])for(const item of items){const value=Number(/-(\d+)$/.exec(item.id)?.[1]);if(Number.isSafeInteger(value)&&value<Number.MAX_SAFE_INTEGER)serial=Math.max(serial,value);}
-      for(const buffer of initialDoc.buffers)buffer.rgba=new Uint8ClampedArray(buffer.rgba);
+      if(!retained)for(const buffer of initialDoc.buffers){
+        if(!(buffer.rgba instanceof Uint8ClampedArray))buffer.rgba=new Uint8ClampedArray(buffer.rgba);
+      }
     }
     if(epoch!==openEpoch)return false;
     const duplicate=tabs.get(options.key);
     if(duplicate){drawDock?.activate(duplicate.viewport.id);return true;}
-    const firstTab=tabs.size===0,source=viewport?.id,id=`doc-${++documentSequence}`;
+    const firstTab=canvasViewCount()===0,source=viewport?.id??activeModelViewId??undefined,id=`doc-${++documentSequence}`;
     const target=new EditorCore.Viewport(id,()=>{
       if(!target.stage.clientWidth||!target.stage.clientHeight){
         animateSelection(target,false);
@@ -2958,20 +3614,24 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       viewport:target,referenceSelection:null,showGrid:true,mirrorFlags:{x:false,y:false,d1:false,d2:false},tileFlags:{x:false,y:false},atlas:{on:false,width:16,height:16},
       doc:initialDoc,activeFrame:0,frameTime:initFrameTime,
       activeLayerId:initialDoc.layers.find(layer=>layer.kind==='layer')?.id??initialDoc.layers[0]?.id??'',history:new timeline.History(),documentDirty:false,revision:0,selection:null,
-      mode,project:options.project,palette:snapshot?.palette,exportSettings:options.project?.snapshot?.exportSettings,
+      mode,project:options.project,palette:snapshot?.palette,exportSettings:snapshot?.exportSettings,metadata:snapshot?.metadata,
+      nativeTextureProject:options.nativeTextureProject,
       source:options.source,displayName:options.displayName,localPath:options.localPath,localIdentity:options.localIdentity,
       refImage:loadedRef,dirty:Boolean(options.initDirty),compareMode:'off',overlayAlpha:0.45,
       mirrorAxisX:w/2,mirrorAxisY:h/2,mirrorScope:'canvas',mirrorBounds:{x:0,y:0,w,h},
       onSave:options.onSave,onSaveMeta:options.onSaveMeta
     };
+    if(retained)Object.assign(tab,retained);
     bindViewportBar(target);bindViewportInput(target,tab);
     tabs.set(options.key,tab);dockDocuments.set(id,tab);
     const dockTab={id,kind:'document'};
-    const added=firstTab?drawDock?.replaceTab(canvasPlaceholder.id,dockTab):drawDock?.add(dockTab,source);
+    const splitRight=pendingSplitRight;pendingSplitRight=false;
+    const added=firstTab?drawDock?.replaceTab(canvasPlaceholder.id,dockTab):drawDock?.add(dockTab,source,splitRight);
     if(!added){
       tabs.delete(options.key);dockDocuments.delete(id);target.dispose();
       throw new Error(t('editor.documentTabLimit'));
     }
+    if(retained)retainedModelPixels.delete(options.key);
     setColor(color);
     if(firstTab){fitView();drawDock?.activate('layers');}
     return true;
@@ -2982,7 +3642,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   }
   async function saveForClose(tab:TabState){
     if(tab.busy)return false;
-    if(tab.dirty)return saveTabByKey(tab.key);
+    if(tab.dirty||tab.documentDirty)return saveTabByKey(tab.key);
     if(!tab.pendingExport)return true;
     tab.busy=true;
     try{await exportSaved(tab,tab.pendingExport);return !tab.pendingExport;}
@@ -2990,11 +3650,12 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   }
   async function confirmCloseAll(message:MessageRef,discardChanges=false,projectOnly=false):Promise<boolean>{
     if(confirmingCloseAll||el<HTMLDialogElement>('unsaved-dialog').open)return false;
-    const selected=()=>projectOnly?EditorCore.projectDocuments(tabs):tabs;
+    const selected=()=>projectOnly?EditorCore.projectDocuments(tabs):
+      new Map(Array.from(tabs).filter(([,tab])=>!tab.modelOwner));
     const activeIncluded=()=>selected().has(currentKey);
     const editing=()=>activeIncluded()&&Boolean(gesture&&!EditorCore.isSelectionTool(tool)||floating);
     const flush=()=>{if(activeIncluded())saveCurrentTab();};
-    if(activeIncluded())finishFloating(true);
+    if(activeIncluded()&&!finishFloating(true))return false;
     flush();
     if(editing())return false;
     const snapshot=EditorCore.snapshotDocuments(selected());
@@ -3011,7 +3672,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
         return saved;
       }
       if(discardChanges){
-        for(const {document} of snapshot){document.dirty=false;document.pendingExport=undefined;}
+        for(const {document} of snapshot){document.dirty=false;document.documentDirty=false;document.pendingExport=undefined;}
         dirty=false;renderTabs();syncButtons();
       }
       return true;
@@ -3023,6 +3684,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
   }
   async function close():Promise<boolean>{
     if(!await confirmCloseAll({key:'dialog.unsaved.closeWorkbench'},true))return false;
+    if(!((await window.creatorWorkspace?.confirmCloseAll())??true))return false;
     stopAnim();
     if(closeHandler)closeHandler();
     return true;
@@ -3044,10 +3706,113 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       const warnings=[...(file.warnings??[])],ase=file.doc as AseDoc|undefined;
       const opened=await open({key:`local:${crypto.randomUUID()}`,source:'local',displayName:file.filePath.split(/[\\/]/).pop(),
         localPath:file.filePath,localIdentity:file.identity,srcUrl:file.srcUrl??null,refUrl:null,onSave:async()=>{},
-        initialDocument:ase?{doc:decodeAse(ase,warnings),palette:ase.palette}:undefined});
+        nativeTextureProject:Boolean(file.snapshot),initialDocument:file.snapshot??(ase?{doc:decodeAse(ase,warnings),palette:ase.palette}:undefined)});
       if(opened&&warnings.length){statusNote=warnings.join(' · ');syncButtons();}
       return opened;
     }finally{release();}
+  }
+  function createBlankTexture({width,height,background,displayName}:Parameters<PixelEditorApi['createBlankTexture']>[0]){
+    return open({key:`local:${crypto.randomUUID()}`,source:'untitled',displayName:displayName??t('creator.action.newTexture'),
+      srcUrl:null,refUrl:null,initWidth:width,initHeight:height,initBg:background,initDirty:true,nativeTextureProject:true,onSave:async()=>{}});
+  }
+  async function previewTextureTemplate({srcUrl,template}:TextureTemplateInput){
+    const image=await loadImage(srcUrl),sourceWidth=image.naturalWidth,sourceHeight=image.naturalHeight;
+    const width=Math.max(1,Math.round(sourceWidth*template.scale)),height=Math.max(1,Math.round(sourceHeight*template.scale));
+    if(!Number.isFinite(template.scale)||template.scale<=0||!['nearest','bilinear'].includes(template.sampling))
+      throw new Error(t('textureProject.error.canvasLimit'));
+    timeline.checkCanvas(sourceWidth,sourceHeight);timeline.checkNewCanvas(width,height);
+    const source=document.createElement('canvas');source.width=sourceWidth;source.height=sourceHeight;
+    const sourceContext=source.getContext('2d')!;
+    sourceContext.drawImage(image,0,0);
+    const pixels=sourceContext.getImageData(0,0,sourceWidth,sourceHeight).data;
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    const scaled=timeline.resample(pixels,sourceWidth,sourceHeight,width,height,template.sampling);
+    canvas.getContext('2d')!.putImageData(new ImageData(scaled,width,height),0,0);
+    return {width,height,canvas};
+  }
+  async function createTemplateTexture(options:TextureTemplateInput){
+    const {width,height,canvas}=await previewTextureTemplate(options);
+    const pixels=canvas.getContext('2d')!.getImageData(0,0,width,height).data;
+    const doc=EditorCore.projectFrames([[{id:1,name:t('editor.layer.first'),visible:true,opacity:1,pixels}]],width,height,200);
+    return open({key:`local:${crypto.randomUUID()}`,source:'untitled',displayName:options.displayName??options.template.resourceKey?.split('/').pop(),
+      srcUrl:null,refUrl:null,initDirty:true,nativeTextureProject:true,onSave:async()=>{},
+      initialDocument:{doc,metadata:{notes:[],markers:[],template:{...options.template}}}});
+  }
+  function getTextureTarget(key=currentKey):TextureProjectTarget|null{
+    const resolved=modelPixelTab(key);
+    if(!resolved)return null;
+    const {tab}=resolved,active=resolved.key===currentKey;
+    const document=active?doc:tab.doc,layerId=active?activeLayerId:tab.activeLayerId;
+    const frameId=document.frames[active?activeFrame:tab.activeFrame]?.id;
+    const bounds=(active?selection:tab.selection)?.bbox;
+    return {layerId:document.layers.some(layer=>layer.id===layerId)?layerId:undefined,frameId,uvRect:bounds?{...bounds}:undefined};
+  }
+  function hasTextureTarget(key:string,target:TextureProjectTarget){
+    const resolved=modelPixelTab(key);
+    if(!resolved)return false;
+    const document=resolved.key===currentKey?doc:resolved.tab.doc;
+    if(target.layerId!==undefined&&!document.layers.some(layer=>layer.id===target.layerId))return false;
+    if(target.frameId!==undefined&&!document.frames.some(frame=>frame.id===target.frameId))return false;
+    if(!target.uvRect)return true;
+    const {x,y,w,h}=target.uvRect;
+    return [x,y,w,h].every(Number.isFinite)&&w>0&&h>0&&x<document.width&&y<document.height&&x+w>0&&y+h>0;
+  }
+  function locateTextureTarget(key:string,target:TextureProjectTarget){
+    const resolved=modelPixelTab(key);
+    const tab=resolved&&tabs.get(resolved.key);
+    if(!tab||!hasTextureTarget(tab.key,target))return false;
+    drawDock?.activate(tab.viewport.id);
+    if(currentKey!==tab.key)return false;
+    const index=target.frameId===undefined?activeFrame:doc.frames.findIndex(frame=>frame.id===target.frameId);
+    const layerId=target.layerId??activeLayerId;
+    for(let layer=doc.layers.find(item=>item.id===layerId);layer?.parentId;){
+      layer=doc.layers.find(item=>item.id===layer?.parentId);
+      if(layer)layer.collapsed=false;
+    }
+    if(!selectCell(layerId,index))return false;
+    if(target.uvRect){
+      const {x,y,w,h}=target.uvRect;
+      const left=Math.max(0,Math.floor(x)),top=Math.max(0,Math.floor(y));
+      const right=Math.min(width,Math.ceil(x+w)),bottom=Math.min(height,Math.ceil(y+h));
+      if(right>left&&bottom>top&&viewport){
+        const stage=viewport.stage.getBoundingClientRect(),plane=viewport.plane.getBoundingClientRect();
+        const cols=tileFlags.x?3:1,rows=tileFlags.y?3:1;
+        viewport.panX+=stage.left+stage.width/2-plane.left-plane.width/cols*(Math.floor(cols/2)+(left+right)/(2*width));
+        viewport.panY+=stage.top+stage.height/2-plane.top-plane.height/rows*(Math.floor(rows/2)+(top+bottom)/(2*height));
+        viewport.wrap.style.transform=`translate(${viewport.panX}px,${viewport.panY}px)`;
+        setSelection(EditorCore.createRectSelection({x:left,y:top,w:right-left,h:bottom-top}));
+      }
+      renderCanvas();
+    }
+    return true;
+  }
+  function getTextureAnnotations(key:string){
+    const tab=modelPixelTab(key)?.tab;
+    return tab?structuredClone({notes:tab.metadata?.notes??[],markers:tab.metadata?.markers??[]}):null;
+  }
+  function setTextureAnnotations(key:string,annotations:Pick<TextureProjectMetadata,'notes'|'markers'>){
+    const target=modelPixelTab(key);
+    if(!target||target.tab.busy)return false;
+    const {tab}=target;
+    tab.metadata={...tab.metadata,...structuredClone(annotations)};
+    tab.documentDirty=true;
+    if(target.key===currentKey)markDirty();
+    else{tab.dirty=true;tab.revision++;}
+    const visible=tabs.get(target.key);
+    if(visible&&visible.source!=='project'&&!visible.modelOwner)visible.nativeTextureProject=true;
+    renderTabs();syncButtons();
+    return true;
+  }
+  async function exportTextureFrame(key:string,selectedFrame?:string){
+    const target=modelPixelTab(key);
+    if(!target)return null;
+    const {tab}=target;
+    if(selectedFrame!==undefined&&!tab.doc.frames.some(item=>item.id===selectedFrame))return null;
+    if(target.key===currentKey){if(!finishFloating(true))return null;saveCurrentTab();}
+    const frame=selectedFrame??tab.doc.frames[tab.activeFrame]?.id;
+    if(!frame||!tab.doc.frames.some(item=>item.id===frame))return null;
+    const canvas=drawFrame(document.createElement('canvas'),tab.doc,frame,'export');
+    return new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/png'));
   }
   function setPalettes(list:PaletteDef[],onOpenDir?:()=>void){
     if(list.length){
@@ -3092,7 +3857,7 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
       if(occupant&&!moving.has(occupant))throw new Error(t('resource.error.openTextureTarget',{path:to}));
     }
     const active=moves.find(move=>move.from===currentKey);
-    if(active){finishFloating(true);saveCurrentTab();}
+    if(active)saveCurrentTab();
     for(const {from} of moves)tabs.delete(from);
     for(const {to,tab} of moves){
       tab.key=to;tabs.set(to,tab);
@@ -3103,12 +3868,382 @@ type LocalTexture={filePath:string;identity:string;srcUrl?:string;doc?:unknown;w
     if(active){currentKey=active.to;activateTab(active.to,true);}
     else if(moves.length)renderTabs();
   }
+  const modelPixelListeners=new Set<(textureKey:string)=>void>();
+  const modelPixelKey=(key:string)=>key.replaceAll('\\','/').replace(/^\.\/+/,'').replace(/^\/+/,'');
+  const normalizeScopePath=(value:string)=>value.trim().replaceAll('\\','/').replace(/^\.\/+/,'').replace(/^\/+/,'').toLowerCase();
+  function parsePackBridgeKey(textureKey:string){
+    if(!textureKey.startsWith('pack://'))return null;
+    const parts=textureKey.slice(7).split('|');
+    if(parts.length<4)return null;
+    return {root:normalizeScopePath(parts[0]),version:parts[1],source:parts[2].toLowerCase()||'pack',resourceKey:modelPixelKey(parts.slice(3).join('|')).toLowerCase()};
+  }
+  function publishModelPixels(key:string){
+    const normalized=modelPixelKey(key);
+    const tab=tabs.get(key);
+    const packScoped=tab?.source==='project'&&tab.project?.root&&!key.startsWith('pack://')&&!key.startsWith('model://')
+      ?`pack://${normalizeScopePath(tab.project.root)}|${tab.project.version||''}|pack|${normalized.toLowerCase()}`
+      :null;
+    for(const listener of modelPixelListeners){
+      listener(normalized);
+      if(packScoped)listener(packScoped);
+    }
+  }
+  function modelPixelCell(textureKey:string){
+    const target=modelPixelTab(textureKey);
+    if(!target)return null;
+    const {key,tab}=target;
+    const active=key===currentKey;
+    const document=active?doc:tab.doc;
+    const layerId=active?activeLayerId:tab.activeLayerId;
+    const layer=document.layers.find(definition=>definition.id===layerId);
+    const frame=document.frames[active?activeFrame:tab.activeFrame];
+    if(!layer||!frame)return null;
+    const cel=timeline.getCel(document,layerId,frame.id);
+    const buffer=cel&&document.buffers.find(item=>item.id===cel.bufferId);
+    return {key,tab,document,layer,frame,cel,buffer};
+  }
+  function modelLayerEditable(document:Doc,layer:LayerDef){
+    if(layer.kind!=='layer'||!layer.visible||timeline.isLayerEffectivelyLocked(document,layer.id))return false;
+    for(let parent=layer.parentId;parent;){
+      const ancestor=document.layers.find(item=>item.id===parent);
+      if(!ancestor||ancestor.kind!=='group'||!ancestor.visible)return false;
+      parent=ancestor.parentId;
+    }
+    return true;
+  }
+  function modelPixelTab(textureKey:string){
+    const exact=tabs.get(textureKey)??retainedModelPixels.get(textureKey);
+    if(exact)return {key:textureKey,tab:exact};
+    const normalized=modelPixelKey(textureKey);
+    const key=Array.from(tabs.keys()).find(candidate=>modelPixelKey(candidate)===normalized);
+    if(key!==undefined)return {key,tab:tabs.get(key)!};
+    const parsed=parsePackBridgeKey(textureKey);
+    if(parsed&&parsed.source==='pack'){
+      for(const [candidate,tab] of tabs.entries()){
+        if(tab.source!=='project'||!tab.project?.root)continue;
+        if(normalizeScopePath(tab.project.root)===parsed.root&&(tab.project.version||'')===parsed.version&&modelPixelKey(candidate).toLowerCase()===parsed.resourceKey){
+          return {key:candidate,tab};
+        }
+      }
+    }
+    return null;
+  }
+  function applyModelPixelHistory(textureKey:string,direction:'undo'|'redo',beforeStep?:()=>boolean){
+    const target=modelPixelTab(textureKey);
+    if(!target||target.tab.busy)return false;
+    const {key,tab}=target;
+    if(key===currentKey)return applyHistory(direction,beforeStep);
+    if(beforeStep&&!beforeStep())return false;
+    const applied=tab.history[direction](tab.doc,(kind,selection,floating,cell)=>{
+      const restored=cell&&timeline.historyCell(tab.doc,cell);
+      if(restored){tab.activeFrame=restored.frameIndex;tab.activeLayerId=restored.layerId;}
+      if(selection!==undefined)tab.selection=selection;
+      if(kind!=='selection'&&kind!=='floating'){tab.dirty=true;tab.revision++;}
+    });
+    if(!applied)return false;
+    tab.width=tab.doc.width;tab.height=tab.doc.height;
+    const visible=tabs.get(key);
+    if(visible)renderCanvas(visible.viewport,visible);
+    renderTabs();publishModelPixels(key);
+    return true;
+  }
+  const modelComposites=new WeakMap<ModelPixelDocument,{revision:number;doc:Doc;frameId:string;pixels:Uint8ClampedArray}>();
+  function modelComposite(textureKey:string){
+    const cell=modelPixelCell(textureKey);
+    if(!cell)return null;
+    const cached=modelComposites.get(cell.tab);
+    if(cached?.revision===cell.tab.revision&&cached.doc===cell.document&&cached.frameId===cell.frame.id)return {cell,...cached};
+    const current={revision:cell.tab.revision,doc:cell.document,frameId:cell.frame.id,
+      pixels:EditorCore.composeFrame(cell.document,cell.frame.id,'export')};
+    modelComposites.set(cell.tab,current);
+    return {cell,...current};
+  }
+  const modelPixelBaseCells=new WeakMap<Doc,EditorCore.CellIdentity>();
+  const modelPixelBridge:EditorCore.ModelRuntime.ModelPixelPatchBridge={
+    exportPngBase64(textureKey){
+      const target=modelPixelTab(textureKey);
+      if(!target)return null;
+      if(target.key===currentKey){if(!finishFloating(true))return null;saveCurrentTab();}
+      const composite=modelComposite(textureKey);
+      if(!composite)return null;
+      const canvas=document.createElement('canvas');
+      canvas.width=composite.doc.width;canvas.height=composite.doc.height;
+      canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(composite.pixels),canvas.width,canvas.height),0,0);
+      return canvas.toDataURL('image/png').split(',')[1]||null;
+    },
+    undo:textureKey=>applyModelPixelHistory(textureKey,'undo'),
+    redo:textureKey=>applyModelPixelHistory(textureKey,'redo'),
+    isTokenActive(textureKey,token){
+      const target=modelPixelTab(textureKey);
+      return target?.tab.history.isTokenActive(token)??false;
+    },
+    undoForModel(textureKey,token){
+      const target=modelPixelTab(textureKey);
+      if(!target)return 'already_undone';
+      let state=target.tab.history.tokenState(token,'undo');
+      if(state==='evicted')return 'evicted';
+      const applied=applyModelPixelHistory(textureKey,'undo',()=>{
+        state=target.tab.history.tokenState(token,'undo');
+        return state==='next'||state==='later';
+      });
+      if(target.tab.history.tokenState(token,'undo')==='evicted')return 'evicted';
+      if(state==='absent')return 'already_undone';
+      return applied&&state==='next'?'matched':'stepped_newer';
+    },
+    redoForModel(textureKey,token){
+      const target=modelPixelTab(textureKey);
+      if(!target)return 'already_redone';
+      let state=target.tab.history.tokenState(token,'redo');
+      const applied=applyModelPixelHistory(textureKey,'redo',()=>{
+        state=target.tab.history.tokenState(token,'redo');
+        return state!=='absent';
+      });
+      if(state==='absent')return 'already_redone';
+      return applied&&state==='next'?'matched':'stepped';
+    },
+    canUndo:textureKey=>{
+      const target=modelPixelTab(textureKey);
+      return Boolean(target&&!target.tab.busy&&target.tab.history.canUndo);
+    },
+    canRedo:textureKey=>{
+      const target=modelPixelTab(textureKey);
+      return Boolean(target&&!target.tab.busy&&target.tab.history.canRedo);
+    },
+    getSurface(textureKey){
+      const composite=modelComposite(textureKey);
+      if(!composite)return null;
+      return {docKey:composite.cell.key,width:composite.doc.width,height:composite.doc.height,data:composite.pixels,revision:composite.revision};
+    },
+    applyModelPixelPatch(textureKey,width,height,pixels){
+      const surface=modelPixelCell(textureKey);
+      if(!surface||surface.tab.busy)return false;
+      const {key,tab,document:target}=surface;
+      if(key===currentKey){cancelViewportGesture();finishFloating(false);cancelLevelsPreview();flushHistory();}
+      const base=modelPixelBaseCells.get(target)??(target.layers.length===1&&target.frames.length===1
+        ?{layerId:target.layers[0].id,frameId:target.frames[0].id}:null);
+      if(!base||target.width!==width||target.height!==height)return false;
+      const cel=timeline.getCel(target,base.layerId,base.frameId);
+      const buffer=cel&&target.buffers.find(item=>item.id===cel.bufferId);
+      if(!cel||!buffer||cel.x!==0||cel.y!==0||buffer.width!==width||buffer.height!==height||
+        pixels.some(({offset})=>offset<0||offset%4!==0||offset+4>buffer.rgba.length))return false;
+      for(const {offset,rgba} of pixels)buffer.rgba.set(rgba,offset);
+      if(key===currentKey){markDirty();renderCanvas();renderPreview();syncButtons();}
+      else{
+        tab.dirty=true;
+        tab.revision++;
+        const visible=tabs.get(key);
+        if(visible)renderCanvas(visible.viewport,visible);
+      }
+      renderTabs();
+      publishModelPixels(key);
+      return true;
+    },
+    beginStroke({textureKey,tool,rgba,size}){
+      const cell=modelPixelCell(textureKey);
+      if(!cell||!modelLayerEditable(cell.document,cell.layer)||cell.tab.busy)return null;
+      const {tab,key,document:target}=cell;
+      if(key===currentKey){if(!finishFloating(true))return null;flushHistory();if(!writable())return null;}
+      let created:EditorCore.CelDef|null=null;
+      if(!cell.buffer&&tool!=='eyedropper'){
+        try{created=timeline.createCel(target,cell.layer.id,cell.frame.id,uid('buffer'));}
+        catch(error){if(key===currentKey)showError(error);return null;}
+      }
+      const buffer=cell.buffer??target.buffers.find(candidate=>candidate.id===created?.bufferId);
+      if(!buffer)return null;
+      const before=created?undefined:buffer.rgba.slice();
+      const invalidate=()=>{
+        tab.revision++;
+        if(key===currentKey){renderCanvas();renderPreview();}
+        else{
+          const visible=tabs.get(key);
+          if(visible)renderCanvas(visible.viewport,visible);
+        }
+        publishModelPixels(key);
+      };
+      let token:string|null=null;
+      const stroke=EditorCore.ModelRuntime.createStroke(buffer.rgba,buffer.width,buffer.height,tool,rgba,
+        Math.max(1,Math.min(256,Math.round(size??1))),invalidate,()=>{
+          if(!target.buffers.includes(buffer))return;
+          const identity={layerId:cell.layer.id,frameId:cell.frame.id};
+          const patch=created?timeline.newCelChange(target,identity):timeline.pixelChange(buffer,before);
+          if(!patch){
+            if(created)timeline.clearCel(target,cell.layer.id,cell.frame.id);
+            return;
+          }
+          token=tab.history.push({...patch,cell:identity},true);
+          if(key===currentKey){markDirty();refreshTimeline();}
+          else{
+            tab.dirty=true;
+            tab.documentDirty=target.layers.length>1||tab.documentDirty;
+            renderTabs();
+            publishModelPixels(key);
+          }
+        });
+      const originX=cell.cel?.x??0,originY=cell.cel?.y??0;
+      return {...stroke,
+        dab:(column,row)=>stroke.dab(column-originX,row-originY),
+        line:(startX,startY,endX,endY)=>stroke.line(startX-originX,startY-originY,endX-originX,endY-originY),
+        sample(column,row){
+        const composite=modelComposite(textureKey);
+        if(!composite||column<0||row<0||column>=composite.doc.width||row>=composite.doc.height)return [0,0,0,0];
+        const offset=(Math.floor(row)*composite.doc.width+Math.floor(column))*4;
+        return [composite.pixels[offset],composite.pixels[offset+1],composite.pixels[offset+2],composite.pixels[offset+3]];
+      },cancel(){
+        stroke.cancel();
+        if(created)timeline.clearCel(target,cell.layer.id,cell.frame.id);
+      },getCommitToken:()=>token};
+    },
+    getActivePaintStyle(){
+      const [red,green,blue]=hexToRgb(color);
+      const size=Number(el<HTMLInputElement>('ed-brush-size')?.value)||1;
+      return {rgba:[red,green,blue,colorAlpha],size,tool};
+    },
+    setActiveColorRgba([red,green,blue,alpha]){
+      colorAlpha=alpha;
+      if(el('ed-color'))setColor(rgbToHex(red,green,blue));
+      else color=rgbToHex(red,green,blue);
+    },
+    subscribe(listener){
+      modelPixelListeners.add(listener);
+      return ()=>modelPixelListeners.delete(listener);
+    },
+  };
+  EditorCore.PixelSurfaceBridge=modelPixelBridge;
+  function hasEditableModelSource(tab:ModelPixelDocument){
+    return tab.doc.layers.length>1||tab.doc.frames.length>1||Boolean(tab.metadata||tab.hasAseSource||tab.palette?.length||tab.doc.tags.length||
+      tab.doc.layers.some(layer=>layer.kind!=='layer'||layer.locked||!layer.visible||layer.blend!=='normal'||layer.opacity!==1));
+  }
+  function retainModelPixels(tab:ModelPixelDocument){
+    if(!tab.modelOwner||EditorCore.needsDocumentSave(tab)||!hasEditableModelSource(tab)&&!tab.history.canUndo&&!tab.history.canRedo)return;
+    const {key,doc,history,palette,metadata,exportSettings,revision,dirty,documentDirty,selection,activeFrame,activeLayerId,width,height,modelOwner,hasAseSource}=tab;
+    retainedModelPixels.set(key,{key,doc,history,palette,metadata,exportSettings,revision,dirty,documentDirty,selection,activeFrame,activeLayerId,width,height,modelOwner,hasAseSource});
+  }
+  function hydrateModelPixels(key:string,owner:ModelSlotOwner,source:ModelAseDocument|TextureProjectSnapshot){
+    if(tabs.has(key)||retainedModelPixels.has(key))return;
+    const native='doc' in source;
+    const {doc,palette,metadata,exportSettings}=native?source:{doc:decodeAse(source,[],true),palette:source.palette,metadata:undefined,exportSettings:undefined};
+    const layer=doc.layers.find(candidate=>candidate.kind==='layer'&&!candidate.locked);
+    retainedModelPixels.set(key,{key,doc,modelOwner:owner,history:new timeline.History(),palette,metadata,exportSettings,revision:0,
+      dirty:false,documentDirty:false,selection:null,activeFrame:0,activeLayerId:layer?.id??doc.layers[0]?.id??'',width:doc.width,height:doc.height,hasAseSource:!native});
+  }
+  async function prepareModelSlotSave(key:string,mode:EditorCore.ModelDocumentSummary['mode'],nativeProject=false):Promise<ModelSlotSave|null>{
+    const target=modelPixelTab(key),tab=target?.tab;
+    if(!target||!tab?.modelOwner)return null;
+    const actualKey=target.key;
+    const current=()=>modelPixelTab(key)?.tab;
+    if(actualKey===currentKey){if(!finishFloating(true))return null;saveCurrentTab();}
+    const revision=tab.revision;
+    const structured=tab.documentDirty||hasEditableModelSource(tab);
+    const format=nativeProject?'rpmtex':structured&&(mode==='pack'||mode==='file'&&tabs.has(actualKey))?await confirmFlattenedSave():structured?'ase':'png';
+    if(format==='cancel'||tab.revision!==revision||current()!==tab)return null;
+    if(actualKey===currentKey){if(!finishFloating(true))return null;saveCurrentTab();}
+    const frame=tab.doc.frames[tab.activeFrame]?.id;
+    if(!frame||tab.revision!==revision)return null;
+    const canvas=document.createElement('canvas');
+    canvas.width=tab.doc.width;canvas.height=tab.doc.height;
+    const rgba=EditorCore.composeFrame(tab.doc,frame,'export');
+    canvas.getContext('2d')!.putImageData(new ImageData(rgba,canvas.width,canvas.height),0,0);
+    const payload:ModelTextureWrite={pngBytesBase64:canvas.toDataURL('image/png').split(',')[1]};
+    if(format==='ase')payload.ase=encodeAseTab(tab);
+    else if(format==='png'&&structured)payload.flatten=true;
+    return {payload,snapshot:structuredClone(textureSnapshot(tab)),pixels:{data:rgba,width:canvas.width,height:canvas.height},commit(){
+      if(tab.revision!==revision||current()!==tab)return;
+      if(payload.ase)tab.hasAseSource=true;
+      else if(payload.flatten)tab.hasAseSource=false;
+      tab.dirty=false;tab.documentDirty=false;
+      if(currentKey===actualKey){dirty=false;statusNote=()=>t('creator.status.saved');syncButtons();}
+      renderTabs();
+    }};
+  }
+
   window.pixelEditor={
     open,openLocal,close,isOpen,activeKey,resetTabs,hasDirty,confirmCloseAll,setPageActive,setPalettes,
+    getActiveModelViewId:()=>activeCanvasKind==='model-view'&&activeModelViewId!==null&&modelViewTabs.has(activeModelViewId)?activeModelViewId:null,
+    createBlankTexture,previewTextureTemplate,createTemplateTexture,getTextureTarget,hasTextureTarget,locateTextureTarget,getTextureAnnotations,setTextureAnnotations,exportTextureFrame,
+    getModelSlotOwner:key=>tabs.get(key)?.modelOwner,
+    openWithSplit:async(options,splitRight=false)=>{
+      pendingSplitRight=Boolean(splitRight);
+      try{return await open(options);}finally{pendingSplitRight=false;}
+    },
+    openModelSlotTexture:async(options,config)=>{
+      pendingSplitRight=Boolean(config.splitRight);
+      try{
+        const source=config.snapshot??config.ase;
+        if(source)hydrateModelPixels(options.key,config.owner,source);
+        const ok=await open(options);
+        if(ok&&tabs.has(options.key)){
+          const tab=tabs.get(options.key)!;
+          tab.modelOwner=config.owner;
+          if(!modelPixelBaseCells.has(tab.doc)&&tab.doc.layers.length===1&&tab.doc.frames.length===1){
+            modelPixelBaseCells.set(tab.doc,{layerId:tab.doc.layers[0].id,frameId:tab.doc.frames[0].id});
+          }
+          modelSaveHandlers.set(options.key,config.onModelSave);
+          modelTabBeforeClose.set(options.key,config.onBeforeClose);
+          if(config.onTabDispose)modelTabCloseListeners.set(options.key,config.onTabDispose);
+          activeCanvasKind='document';
+          activeModelViewId=null;
+          syncButtons();
+        }
+        return ok;
+      }finally{pendingSplitRight=false;}
+    },
+    hasDirtyModelSlots:(docId,key)=>[...tabs.values(),...retainedModelPixels.values()].some(tab=>tab.modelOwner?.docId===docId&&(!key||key===tab.key)&&EditorCore.needsDocumentSave(tab)),
+    hydrateModelPixels,
+    releaseModelPixels:docId=>{
+      for(const [key,tab] of retainedModelPixels)if(tab.modelOwner?.docId===docId)retainedModelPixels.delete(key);
+    },
+    confirmModelClose:name=>confirmUnsaved({key:'dialog.unsaved.namedTexture',vars:{name}}),
+    prepareModelSlotSave,
+    hasOpenTab:key=>tabs.has(key),
+    activateTabByKey:key=>{
+      const tab=tabs.get(key);
+      if(!tab)return false;
+      drawDock?.activate(tab.viewport.id);
+      return true;
+    },
+    closeTabByKey:(key,force=false)=>closeTab(key,force),
     hasStandalone:()=>Array.from(tabs.values()).some(tab=>tab.source!=='project'),
     setNewFileHandler:(fn:()=>void)=>{newFileHandler=fn;},
+    setAddMenuHandler:(fn:(anchorTabId?:string)=>void)=>{addMenuHandler=fn;},
+    setModelCommandHandler:(fn)=>{modelCommandHandler=fn;},
+    closePopovers:()=>{closePalPopovers();},
     getBgColor:()=>bgColor,
-    showResourcesIfEmpty:hasProject=>{if(!tabs.size){bindEvents();drawDock?.activate(hasProject?'resources':'canvas');}},
+    showResourcesIfEmpty:hasProject=>{if(!canvasViewCount()){bindEvents();drawDock?.activate(hasProject?'resources':'canvas');}},
+    mountModelViewTab:(spec,options)=>{
+      bindEvents();
+      const firstTab=canvasViewCount()===0;
+      const beside=options?.besideId??activeModelViewId??viewport?.id??undefined;
+      modelViewTabs.set(spec.id,spec);
+      const dockTab:WorkbenchDock.Tab={id:spec.id,kind:'model-view'};
+      const added=firstTab?drawDock?.replaceTab(canvasPlaceholder.id,dockTab):drawDock?.add(dockTab,beside,Boolean(options?.splitRight));
+      if(!added){modelViewTabs.delete(spec.id);return false;}
+      activeModelViewId=spec.id;
+      activeCanvasKind='model-view';
+      syncButtons();
+      return true;
+    },
+    activateModelViewTab:(tabId)=>{bindEvents();drawDock?.activate(tabId);},
+    updateModelViewTab:(tabId)=>{if(modelViewTabs.has(tabId)){drawDock?.updateTab({id:tabId,kind:'model-view'});if(activeModelViewId===tabId)syncButtons();}},
+    closeModelViewTab:(tabId,force=false)=>{bindEvents();return drawDock?.close(tabId,force)??Promise.resolve(false);},
+    setModelPanelVisible:(visible,activate=false)=>{
+      bindEvents();
+      modelPanelVisible=visible;
+      const exists=Boolean(drawDock?.tabs().some(tab=>tab.id==='model'));
+      if(visible){
+        if(!exists)drawDock?.add({id:'model',kind:'model'},'properties');
+        if(activate)drawDock?.activate('model');
+      }else if(exists){
+        void drawDock?.close('model',true);
+      }
+    },
+    activateCanvasPlaceholder:()=>{bindEvents();drawDock?.activate(canvasPlaceholder.id);},
+    setUvWireframeSource:(fn)=>{
+      uvWireframeSource=fn;
+      for(const item of tabs.values())scheduleCanvas(item.viewport,item);
+    },
+    redrawAllCanvases:()=>{
+      for(const item of tabs.values())scheduleCanvas(item.viewport,item);
+    },
     approveTextureChanges,
     textureTargetOccupant,
     openProjectTexturePaths:()=>[...EditorCore.projectDocuments(tabs).keys()],

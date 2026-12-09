@@ -1,4 +1,18 @@
 namespace EditorCore{
+  export function wheelPixels(event:Pick<WheelEvent,'deltaY'|'deltaMode'>):number{
+    const scale=event.deltaMode===1?16:event.deltaMode===2?240:1;
+    return Math.max(-180,Math.min(180,event.deltaY*scale));
+  }
+  export function zoomProgress(elapsed:number):number{
+    return elapsed>=90?1:(1-Math.exp(-elapsed/24))/(1-Math.exp(-90/24));
+  }
+  export function zoomMotionEnabled(window:Window):boolean{
+    return typeof window.requestAnimationFrame==='function'&&window.document.documentElement.dataset.motion!=='off'&&
+      !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  }
+  export function pointerContact(event:Pick<PointerEvent,'pointerType'|'buttons'|'pressure'>):boolean{
+    return event.pointerType==='pen'?Boolean(event.buttons&1)||event.pressure>0:Boolean(event.buttons&1);
+  }
   export const MIN_ZOOM=0.25,MAX_ZOOM=64;
   export function clampZoom(z:number):number{
     return Math.max(MIN_ZOOM,Math.min(MAX_ZOOM,Math.round(z*100)/100));

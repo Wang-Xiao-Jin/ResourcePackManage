@@ -80,11 +80,19 @@ namespace DirectoryControls {
   }
 
   export function folderCard(path:string,name:string,svg:string,choose:(path:string)=>void,count?:number){
-    const card=document.createElement('button');card.type='button';card.className='resource-folder-card';
+    const card=document.createElement('button');card.type='button';card.className='resource-folder-card rb-item rb-item-folder';
     card.dataset.folderTarget=path;card.title=path||name;card.onclick=()=>choose(path);
+    const stage=document.createElement('div');stage.className='res-card-stage rb-item-stage is-folder';
     const icon=document.createElement('span');icon.className='folder-ico';icon.ariaHidden='true';icon.innerHTML=svg;
-    const label=document.createElement('strong');label.textContent=name;card.append(icon,label);
-    if(count!==undefined){const badge=document.createElement('small');badge.textContent=String(count);card.append(badge);}
+    stage.append(icon);
+    const meta=document.createElement('div');meta.className='res-card-meta rb-item-meta';
+    const label=document.createElement('strong');label.className='res-card-name';label.textContent=name;
+    meta.append(label);
+    card.append(stage,meta);
+    if(count!==undefined){
+      const badge=document.createElement('small');badge.className='rb-item-tail rb-folder-count';badge.textContent=String(count);
+      card.append(badge);
+    }
     return card;
   }
 }

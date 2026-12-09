@@ -1,8 +1,8 @@
 namespace EditorCore {
-  type CloseState={revision:number;dirty:boolean;pendingExport?:string;busy?:boolean};
+  type CloseState={revision:number;dirty:boolean;documentDirty?:boolean;pendingExport?:string;busy?:boolean};
 
   export function needsDocumentSave(document:CloseState){
-    return document.dirty||Boolean(document.pendingExport);
+    return document.dirty||Boolean(document.documentDirty||document.pendingExport);
   }
 
   export type LocalSaveFormat='png'|'ase'|'either';
@@ -31,8 +31,8 @@ namespace EditorCore {
     }
   }
 
-  export function projectDocuments<T extends {source:DocumentSource}>(documents:ReadonlyMap<string,T>){
-    return new Map(Array.from(documents).filter(([,document])=>document.source==='project'));
+  export function projectDocuments<T extends {source:DocumentSource;modelOwner?:unknown}>(documents:ReadonlyMap<string,T>){
+    return new Map(Array.from(documents).filter(([,document])=>document.source==='project'&&!document.modelOwner));
   }
 
   export function snapshotDocuments<T extends CloseState>(documents:ReadonlyMap<string,T>){

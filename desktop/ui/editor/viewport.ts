@@ -20,8 +20,8 @@ namespace EditorCore {
     panX=0;
     panY=0;
     frameRequest=0;
-    wheelSteps=0;
-    wheelAnchor?:Point&{reference?:boolean};
+    zoomFrame=0;
+    targetZoom?:number;
     hover:Point|null=null;
     inkPreview?:{key:unknown[];candidate:InkCandidate;composed?:ReturnType<typeof composeInkCandidate>;outline?:Selection};
     gradientPreview?:{base:unknown[];regions:string;workspace:GradientWorkspace};
@@ -99,7 +99,8 @@ namespace EditorCore {
       if(this.panStart&&this.stage.hasPointerCapture(this.panStart.pointer))this.stage.releasePointerCapture(this.panStart.pointer);
       this.panStart=null;
       this.stage.classList.remove('panning','space-pan');
-      this.wheelSteps=0;
+      if(this.zoomFrame)cancelAnimationFrame(this.zoomFrame);
+      this.zoomFrame=0;this.targetZoom=undefined;
     }
 
     dispose(){

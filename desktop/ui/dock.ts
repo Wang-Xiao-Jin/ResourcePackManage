@@ -26,6 +26,13 @@ namespace WorkbenchDock {
   const isGroup=(layout:Layout):layout is Group=>'tabs' in layout;
   const message=(name:string)=>t(`dock.${name}`);
   const ratio=(value:number)=>Math.min(.9,Math.max(.1,value));
+  function splitWing(axis:Split['axis'],side:'first'|'second',collapsedSide?:'first'|'second'){
+    const reverse=collapsedSide===side;
+    const towardSecond=(side==='second')!==reverse;
+    return {hidden:Boolean(collapsedSide&&!reverse),symbol:axis==='x'
+      ?towardSecond?'›':'‹'
+      :towardSecond?'⌄':'⌃'};
+  }
 
   function groups(layout:Layout):Group[]{
     return isGroup(layout)?[layout]:[...groups(layout.first),...groups(layout.second)];
@@ -226,9 +233,10 @@ namespace WorkbenchDock {
     function add(tab:Tab,besideId?:string,splitRight=false){
       if(!tab.id||tab.id.length>250||tabs().length>=maxTabs||groupOf(tab.id)||!config.valid(tab))return false;
       const group=(besideId?groupOf(besideId):null)??groups(layout)[0];
-      if(splitRight){
+      if(splitRight&&canSplit(groupDepth(layout,group))){
         const newGroup:Group={tabs:[tab],active:tab.id};
-        layout={axis:'x',ratio:.73,first:layout,second:newGroup};
+        reveal(layout,group);
+        layout=replace(group,{axis:'x',ratio:.73,first:group,second:newGroup},layout);
         refresh();select(newGroup,tab);
         return true;
       }
@@ -337,8 +345,16 @@ namespace WorkbenchDock {
       return current;
     }
 
+    function groupDepth(node:Layout,target:Group,depth=0):number{
+      if(node===target)return depth;
+      if(isGroup(node))return Infinity;
+      return Math.min(groupDepth(node.first,target,depth+1),groupDepth(node.second,target,depth+1));
+    }
+
+    const canSplit=(depth:number)=>depth<maxDepth;
+
     function allowed(tab:Tab,source:Group,target:Group,zone:Zone,depth:number,copy:boolean){
-      return (config.canDrop?.(tab,target.tabs)??true)&&(zone==='center'||(depth<maxDepth&&(copy||target!==source||source.tabs.length>1)));
+      return (config.canDrop?.(tab,target.tabs)??true)&&(zone==='center'||(canSplit(depth)&&(copy||target!==source||source.tabs.length>1)));
     }
 
     function relocate(tab:Tab,target:Group,zone:Zone,depth:number,copy:boolean,before?:string){
@@ -536,31 +552,38 @@ namespace WorkbenchDock {
       split.dataset.dockSplit=branch.axis;
       const first=element('div','wb-dock-cell',split);
       first.id=`${instance}-resize-${++panelSequence}`;
-      const boundary=element('div','wb-dock-boundary',split);
+      const boundary=element('div','wb-dock-boundary dock-split-wings',split);
       const second=element('div','wb-dock-cell',split);
       function apply(){
         if(branch.first.collapsed&&branch.second.collapsed)branch.second.collapsed=false;
-        if(branch.first.collapsed||branch.second.collapsed)split.dataset.dockFolded=branch.first.collapsed?'first':'second';
+        const collapsedSide=branch.first.collapsed?'first':branch.second.collapsed?'second':undefined;
+        split.classList.toggle('has-collapsed',Boolean(collapsedSide));
+        if(collapsedSide)split.dataset.dockFolded=collapsedSide;
         else delete split.dataset.dockFolded;
         split.style.setProperty('--dock-first',branch.first.collapsed?'0px':branch.second.collapsed?'minmax(0,1fr)':`minmax(0,${branch.ratio}fr)`);
         split.style.setProperty('--dock-second',branch.second.collapsed?'0px':branch.first.collapsed?'minmax(0,1fr)':`minmax(0,${1-branch.ratio}fr)`);
         first.hidden=Boolean(branch.first.collapsed);
         second.hidden=Boolean(branch.second.collapsed);
         gripResize.sync();
-        toggle(firstControl,branch.first);
-        toggle(secondControl,branch.second);
+        for(const [side,control] of [['first',firstControl],['second',secondControl]] as const){
+          toggle(control,branch[side]);
+          const wing=splitWing(branch.axis,side,collapsedSide);
+          control.hidden=wing.hidden;
+          control.textContent=wing.symbol;
+        }
       }
       function switchChild(child:Layout){
+        const other=child===branch.first?branch.second:branch.first;
+        if(other.collapsed)return;
         child.collapsed=!child.collapsed;
-        if(child.collapsed)(child===branch.first?branch.second:branch.first).collapsed=false;
         apply();
         save();
       }
-      const firstControl=collapseButton(boundary,'wb-dock-collapse',()=>switchChild(branch.first));
+      const firstControl=button(boundary,'wb-dock-collapse',message('collapse'),()=>switchChild(branch.first));
       firstControl.dataset.dockCollapse='first';
       const grip=element('div','wb-dock-grip',boundary);
       grip.dataset.dockResize=branch.axis;
-      const secondControl=collapseButton(boundary,'wb-dock-collapse',()=>switchChild(branch.second));
+      const secondControl=button(boundary,'wb-dock-collapse',message('collapse'),()=>switchChild(branch.second));
       secondControl.dataset.dockCollapse='second';
       const gesture={
         axis:branch.axis,
@@ -575,7 +598,10 @@ namespace WorkbenchDock {
       };
       const gripResize=ResizeHandle.bind(grip,{...gesture,label:message('resize'),controls:first.id,step:5,
         valueText:value=>`${Math.round(value)}%`,reset:()=>{branch.ratio=.5;apply();save();}});
-      for(const handle of [firstControl,secondControl])ResizeHandle.bindPointer(handle,{...gesture,allowClick:true});
+      for(const handle of [firstControl,secondControl]){
+        handle.addEventListener('pointerdown',event=>event.stopPropagation());
+        handle.addEventListener('click',event=>event.stopPropagation());
+      }
       draw(branch.first,first,depth+1);
       draw(branch.second,second,depth+1);
       apply();

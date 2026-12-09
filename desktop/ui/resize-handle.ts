@@ -1,7 +1,7 @@
 namespace ResizeHandle {
   type Axis='x'|'y';
   type Range={value:number;min:number;max:number;unitsPerPixel?:number};
-  type Gesture={axis:Axis;measure:()=>Range|null;resize:(value:number)=>void;commit:()=>void;allowClick?:boolean};
+  type Gesture={axis:Axis;measure:()=>Range|null;resize:(value:number)=>void;commit:()=>void};
   type Separator=Gesture&{label:string;controls?:string;step:number;reset:()=>void;valueText?:(value:number)=>string};
   const clamp=(value:number,{min,max}:Range)=>Math.max(min,Math.min(max,value));
 
@@ -38,7 +38,7 @@ namespace ResizeHandle {
       suppressClick=false;
       const range=options.measure();
       if(!range||range.max<=range.min)return;
-      if(!options.allowClick)event.preventDefault();
+      event.preventDefault();
       const dragEvents=new AbortController(),tracking={signal:dragEvents.signal,capture:true};
       drag={id:event.pointerId,start:position(event),range,moved:false,events:dragEvents};
       window.addEventListener('pointermove',move,tracking);
