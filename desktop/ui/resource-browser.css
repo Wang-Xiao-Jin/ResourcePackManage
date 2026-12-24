@@ -8,6 +8,7 @@
 .rb-controls .c-select-trigger{border-radius:8px;background:var(--surface-2);border-color:var(--line)}
 .rb-count{margin-left:auto;min-height:var(--page-control-height);display:inline-flex;align-items:center;padding:0 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);font-variant-numeric:tabular-nums}
 .rb-view-bar{display:inline-flex;align-items:center;gap:8px;flex:none}
+.rb-flat[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .rb-view-switcher{
   display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:9px;
   background:var(--surface-2);border:1px solid var(--line);

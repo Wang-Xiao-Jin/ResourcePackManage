@@ -3,7 +3,7 @@ namespace ResourceBrowser {
   export type ViewMode='icon'|'list'|'image';
   export type EmptyState={message:string;actionLabel?:string;action?:()=>void};
   export type Entry={key:string;kind:Kind;namespace?:string|null;overlay?:string|null;icon?:string;directory?:boolean;size?:number};
-  export type State={folder?:string;query?:string;searchMode?:ResourceRelations.Mode;kind?:string;namespace?:string;overlay?:string;expanded?:string[];selected?:string;scroll?:number;treeScroll?:number;treeWidth?:number;limit?:number;id?:string;title?:string;path?:string;viewMode?:ViewMode;imageSize?:number};
+  export type State={folder?:string;query?:string;searchMode?:ResourceRelations.Mode;kind?:string;namespace?:string;overlay?:string;expanded?:string[];selected?:string;scroll?:number;treeScroll?:number;treeWidth?:number;limit?:number;id?:string;title?:string;path?:string;viewMode?:ViewMode;imageSize?:number;flat?:boolean};
   export type Snapshot={entries:Entry[];available?:boolean;loading?:boolean;message?:string;emptyState?:EmptyState;rootPath:string;pathSource?:string;directoryOnly?:boolean;namespaces?:string[];overlays?:string[];revision?:string};
   type Options={
     label:(key:string,values?:Record<string,string|number>)=>string;icon:(key:string)=>string;
@@ -62,12 +62,12 @@ namespace ResourceBrowser {
       folder=roots.shift()??'';
       while(folder&&roots.some(root=>root!==folder&&!root.startsWith(`${folder}/`)))folder=pathParent(folder);
     }
-    if(!snapshot.loading&&!snapshot.directoryOnly&&folder&&!scopeTree.byPath.has(folder)&&scopeTree.root.count>0){
+    if(!snapshot.loading&&!snapshot.directoryOnly&&!(state.flat&&(query||matchedKeys))&&folder&&!scopeTree.byPath.has(folder)&&scopeTree.root.count>0){
       while(folder&&!scopeTree.byPath.has(folder))folder=pathParent(folder);
     }
     const suffixes=new Map<string,number>();
     for(const entry of scoped){
-      if(entry.directory||!allFolders&&!query&&folder&&!entry.key.startsWith(`${folder}/`))continue;
+      if(entry.directory||(state.flat||!allFolders&&!query)&&folder&&!entry.key.startsWith(`${folder}/`))continue;
       const suffix=suffixOf(entry.key);
       if(suffix)suffixes.set(suffix,(suffixes.get(suffix)??0)+1);
     }
@@ -75,8 +75,9 @@ namespace ResourceBrowser {
     const kind=!matchedKeys&&suffix&&!suffixes.has(suffix)?'':state.kind??'';
     const entries=scoped.filter(entry=>entry.directory||!kind||(exact?suffixOf(entry.key)===suffix:entry.kind===kind));
     const directories=DirectoryControls.index(entries,entry=>entry.directory?entry.key:pathParent(entry.key),entry=>entry.directory?0:1);
-    const shown=entries.filter(entry=>!entry.directory&&(allFolders||snapshot.directoryOnly||query||pathParent(entry.key)===folder));
-    return {folder,query,directories,shown,kind,suffixes:[...suffixes].sort(([left],[right])=>left.localeCompare(right)),count:snapshot.directoryOnly?shown.length:directories.root.count};
+    const shown=entries.filter(entry=>!entry.directory&&(state.flat?
+      !folder||entry.key.startsWith(folder+'/'):allFolders||snapshot.directoryOnly||query||pathParent(entry.key)===folder));
+    return {folder,query,directories,shown,kind,suffixes:[...suffixes].sort(([left],[right])=>left.localeCompare(right)),count:snapshot.directoryOnly||state.flat?shown.length:directories.root.count};
   }
 
   export function create(host:HTMLElement,state:State,options:Options){
@@ -132,7 +133,9 @@ namespace ResourceBrowser {
     sizeSlider.type='range';sizeSlider.className='rb-size-slider';sizeSlider.min='64';sizeSlider.max='200';sizeSlider.step='4';
     const sizeValue=document.createElement('span');sizeValue.className='rb-size-value';
     sizeControl.append(sizeLabel,sizeSlider,sizeValue);
-    viewBar.append(viewSwitcher,sizeControl);
+    const flat=document.createElement('button');
+    flat.type='button';flat.className='btn-sm rb-flat';
+    viewBar.append(flat,viewSwitcher,sizeControl);
     controls.append(search,namespace,kind,overlay,count,viewBar);
     const searchMode=document.createElement('select');
     if(options.graph){ResourceRelations.modes(searchMode);searchMode.value=state.searchMode??'default';search.after(searchMode);}
@@ -185,7 +188,7 @@ namespace ResourceBrowser {
     });
     let snapshot:Snapshot={entries:[],rootPath:''},frame=0,paintedState='',paintedNamespace:string|undefined;
     const expanded=new Set(state.expanded??['assets','assets/minecraft']);
-    const displayState=()=>JSON.stringify([state.folder,state.query,state.kind,state.namespace,state.overlay,state.limit,state.expanded,normalizeViewMode(state.viewMode)]);
+    const displayState=()=>JSON.stringify([state.folder,state.query,state.kind,state.namespace,state.overlay,state.limit,state.expanded,state.flat,normalizeViewMode(state.viewMode)]);
     const hoverCard=document.createElement('div');hoverCard.className='rb-hover-preview';hoverCard.hidden=true;hoverCard.setAttribute('aria-hidden','true');
     const hoverStage=document.createElement('div');hoverStage.className='rb-hover-stage';
     const hoverInfo=document.createElement('div');hoverInfo.className='rb-hover-info';
@@ -262,6 +265,10 @@ namespace ResourceBrowser {
       positionHover(clientX,clientY);
     }
     function syncViewControls(){
+      flat.hidden=!!snapshot.directoryOnly;
+      flat.textContent=options.label('resource.flat');
+      flat.title=options.label('resource.flatHint');
+      flat.setAttribute('aria-pressed',String(!!state.flat));
       const viewMode=normalizeViewMode(state.viewMode);
       const imageSize=normalizeImageSize(state.imageSize);
       state.viewMode=viewMode;
@@ -396,7 +403,7 @@ namespace ResourceBrowser {
       }));
       tree.scrollTop=state.treeScroll??0;
       images.disconnect();pendingImages=new WeakMap();cards.replaceChildren();
-      if(!query&&!matchedKeys){
+      if(!state.flat&&!query&&!matchedKeys){
         for(const directory of directories.byPath.get(folder)?.children??[]){
           const icon=options.icon(overlays.includes(directory.path)?'folderOverlay':'folder');
           const item=DirectoryControls.folderCard(directory.path,directory.name,icon,navigate,directory.count);
@@ -488,6 +495,10 @@ namespace ResourceBrowser {
     namespace.onchange=()=>filter('namespace',namespace.value);
     kind.onchange=()=>filter('kind',kind.value);
     overlay.onchange=()=>filter('overlay',overlay.value);
+    flat.onclick=()=>{
+      state.flat=!state.flat;state.scroll=0;state.limit=batchSize;
+      save();paint();refreshGraph();
+    };
     for(const mode of viewModes){
       viewButtons.get(mode)!.onclick=()=>{
         if(state.viewMode===mode)return;

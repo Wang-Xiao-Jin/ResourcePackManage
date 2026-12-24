@@ -636,6 +636,16 @@ function rulePluginNotify(ok){
   return update;
 }
 async function queryResourceGraph(ctx,request,method){
+  if(ctx?.browseId){
+    const source=standaloneSources.get(ctx.browseId);
+    if(!source)throw localizedError('resource.error.sourcePath');
+    const {reader}=source,variantId=ctx.browseId;
+    const graph=await resourceGraphs.get(variantId,{variantId,project:{keys:[]},template:reader,
+      variant:{edition:reader.ref?.edition??'java',targetGameVersion:reader.ref?.gameVersion??''},
+      families:require('./models/entity-presets.cjs').listEntityTemplateCatalog(),
+      staticOnly:method==='search'&&request?.mode==='default',snapshot:rulePluginHost().snapshot()});
+    return graph[method]({...request,variantId});
+  }
   return withTextureIdentity(ctx?.root,ctx?.version,async(root,manifest)=>{
     const variantId=request?.variantId??ctx.version;
     if(variantId!==ctx.version&&(!manifest.variants||!Object.hasOwn(manifest.variants,variantId)))throw localizedError('project.contextChanged');

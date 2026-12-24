@@ -11,7 +11,7 @@ namespace ResourceRelations {
   export type Filters={namespace?:string;overlay?:string;browserKind?:string;scope?:string;browserKeys?:string[];drawn?:boolean;repair?:boolean;noted?:boolean;missing?:boolean};
   export type Query={mode?:Mode;query?:string;pluginId?:string;nodeId?:string;depth?:number;direction?:'out'|'in'|'both';filters?:Filters;cursor?:string|null};
   export type Options={load:(query:Query)=>Promise<Result>;plugins:()=>Promise<{id:string;name:string;enabled:boolean;contributes?:{search?:string[]}}[]>;
-    action:(action:'details'|'canvas'|'notes'|'relations',node:Node,filters?:Filters)=>void};
+    readOnly?:()=>boolean;action:(action:'details'|'canvas'|'notes'|'relations',node:Node,filters?:Filters)=>void};
   const button=(key:string,run:()=>void)=>{
     const control=document.createElement('button');
     control.type='button';control.className='btn-sm';control.textContent=t(key);control.onclick=run;
@@ -159,6 +159,9 @@ namespace ResourceRelations {
       more.hidden=true;
       status.textContent=t('graph.loading');
       controls.hidden=!!showMatches&&query.mode==='default';
+      const readOnly=options.readOnly?.()??false;
+      filter.hidden=readOnly;
+      for(const {label,field} of checks)label.hidden=readOnly&&field!=='missing';
       plugin.hidden=query.mode!=='custom';
       plugin.setAttribute('aria-label',t(plugin.hidden?'resource.fileType':'graph.plugin'));
       if(plugin.hidden)plugin.replaceChildren(new Option(t('resource.all'),''));
@@ -178,8 +181,8 @@ namespace ResourceRelations {
         }
         const filters={...query.filters};
         if(!controls.hidden){
-          if(filter.value)filters.drawn=filter.value==='true';
-          for(const {check,field} of checks)if(check.checked)filters[field]=true;
+          if(!filter.hidden&&filter.value)filters.drawn=filter.value==='true';
+          for(const {check,field,label} of checks)if(!label.hidden&&check.checked)filters[field]=true;
         }
         const result=await options.load({...query,filters,pluginId:plugin.hidden?undefined:plugin.value||undefined,cursor});
         if(requestId!==token)return false;
@@ -253,9 +256,9 @@ namespace ResourceRelations {
       actions.append(button(visual?'graph.expand':'graph.title',()=>options.action('relations',node,visual?current.filters:appliedFilters)));
       if(node.key&&!node.missing){
         actions.append(button('graph.details',()=>options.action('details',node)));
-        if(['texture','model','geometry'].includes(node.kind))actions.append(button('graph.canvas',()=>options.action('canvas',node)));
+        if(!options.readOnly?.()&&['texture','model','geometry'].includes(node.kind))actions.append(button('graph.canvas',()=>options.action('canvas',node)));
       }
-      if(node.key||node.familyId)actions.append(button('projectNotes.title',()=>options.action('notes',node)));
+      if(!options.readOnly?.()&&(node.key||node.familyId))actions.append(button('projectNotes.title',()=>options.action('notes',node)));
       card.append(actions);return card;
     }
     return {render,refresh:()=>render(current),cancel(){token++;}};

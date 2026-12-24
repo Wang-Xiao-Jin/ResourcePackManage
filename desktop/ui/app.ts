@@ -1657,9 +1657,18 @@ let relationTemplateTabId:string|undefined;
 const graphPlugins:ResourceRelations.Options['plugins']=()=>request('stage4:rules:list');
 const graphAction:ResourceRelations.Options['action']=(action,node,filters)=>void task(async()=>{
   const view=current;
-  if(!view)return;
   if(action==='relations'){relationView.open(node,filters);return;}
   if(currentScreenId==='resource-relations')screen('library');
+  if(!view){
+    const tab=activeBrowseTab;
+    if(tab&&node.key&&action==='details'){
+      tab.state.selected=node.key;
+      resourceBrowsers.get(tab.id)?.browser.select();
+      showDockInspector(tab);
+      activateBrowseTab(tab);
+    }
+    return;
+  }
   if(action==='notes'&&node.familyId&&!node.key){
     return openPackNotes(true,undefined,{scope:'family',familyId:node.familyId,projectId:view.projectId??view.root});
   }
@@ -1700,12 +1709,12 @@ const graphAction:ResourceRelations.Options['action']=(action,node,filters)=>voi
     }else await showResourceDetail(view,item);
   }
 });
-function graphLoad(query:ResourceRelations.Query,templateTabId?:string){
-  if(!current)return Promise.reject(new Error(t('graph.openProject')));
+function graphLoad(query:ResourceRelations.Query,templateTabId?:string,browseId=activeBrowseTab?.state.sourceId){
+  if(!current&&!browseId)return Promise.reject(new Error(t('graph.chooseVersion')));
   return request<ResourceRelations.Result>(query.nodeId?'resource:graph-expand':'resource:graph-search',
-    {...sourceContext(current),templateTabId},query);
+    current?{...sourceContext(current),templateTabId}:{browseId},query);
 }
-const relationView=ResourceRelations.mount(relationScreen,{load:query=>graphLoad(query,relationTemplateTabId),plugins:graphPlugins,action:graphAction},()=>{
+const relationView=ResourceRelations.mount(relationScreen,{load:query=>graphLoad(query,relationTemplateTabId),plugins:graphPlugins,action:graphAction,readOnly:()=>!current},()=>{
   if(currentScreenId!=='resource-relations'){
     relationReturn=currentScreenId;
     relationOpener=document.activeElement instanceof HTMLElement?document.activeElement:null;
@@ -2740,20 +2749,36 @@ function createResourceBrowser(tab:WorkbenchDock.Tab){
   if(!tab.state||typeof tab.state!=='object')tab.state={};
   const host=document.createElement('div');host.className='rb-host';host.dataset.resourceBrowser=tab.kind;
   const state=tab.state as ResourceBrowser.State;
+  const standalone=tab.kind==='browse',source=standalone?browseSources.get(tab.state.sourceId):undefined;
+  if(standalone)host.onpointerdown=()=>{if(activeBrowseTab!==tab)activateBrowseTab(tab);};
+  const select=(entry:ResourceBrowser.Entry)=>{
+    if(!standalone)return pickBrowserItem(tab,entry);
+    if(!source)return;
+    if(activeBrowseTab!==tab)syncBrowseSource(tab);
+    showDockInspector(tab);
+    void inspectBrowserSource(undefined,null,entry,{kind:'template',id:source.id});
+  };
   const browser=ResourceBrowser.create(host,state,{
     label:t,icon:name=>window.i18n.icon(name),
-    ...(tab.kind==='pack'||tab.kind==='template'?{graph:{
-      load:(query:ResourceRelations.Query)=>graphLoad(query,tab.kind==='template'?tab.id:undefined),
+    graph:{
+      readOnly:()=>standalone,
+      load:query=>standalone&&!source?Promise.resolve({matches:[],endpoints:[],edges:[],total:0,nextCursor:null,stale:false,degraded:false,diagnostics:[]}):
+        graphLoad(query,tab.kind==='template'?tab.id:undefined,source?.id),
       action:(action:Parameters<typeof graphAction>[0],node:ResourceRelations.Node,filters?:ResourceRelations.Filters)=>{
+        if(standalone&&activeBrowseTab!==tab)syncBrowseSource(tab);
         if(action==='relations')relationTemplateTabId=tab.kind==='template'?tab.id:undefined;
         graphAction(action,node,filters);
       },plugins:graphPlugins
-    },graphScope:tab.kind}:{}),
-    change:()=>{if(host.contains(document.activeElement))syncPackBrowserContext(tab);resourceDock?.save();},
-    navigate:()=>syncPackBrowserContext(tab),
-    select:entry=>pickBrowserItem(tab,entry),
-    directoryMenu:(event,folder)=>openDirectoryMenu(event,tab.id,folder),
+    },graphScope:standalone?'template':tab.kind,
+    change:()=>{if(!standalone&&host.contains(document.activeElement))syncPackBrowserContext(tab);resourceDock?.save();},
+    navigate:()=>{
+      if(!standalone)return syncPackBrowserContext(tab);
+      delete state.selected;clearResourcePreview();resetInspector();
+    },
+    select,
+    directoryMenu:standalone?undefined:(event,folder)=>openDirectoryMenu(event,tab.id,folder),
     open:entry=>{
+      if(standalone)return select(entry);
       const view=current;if(!view)return;
       if(tab.kind!=='pack'){
         if(tab.kind==='template'&&['texture','text'].includes(entry.kind))void beginTemplateDraft(view,entry.key,sourceForTab(tab,entry.key));
@@ -2792,6 +2817,7 @@ function createResourceBrowser(tab:WorkbenchDock.Tab){
       return badges;
     },
     thumbnail:async key=>{
+      if(source)return (await request<ResourceSourcePreview>('source:browsePreview',source.id,key)).dataUrl??null;
       const view=current;if(!view)return null;
       if(tab.kind==='pack')return loadThumbnail(key,view);
       return sourceResourceThumbnail(view,sourceForTab(tab,key),key);
@@ -2799,7 +2825,8 @@ function createResourceBrowser(tab:WorkbenchDock.Tab){
   });
   const panel={tab,browser,request:0};
   resourceBrowsers.set(tab.id,panel);
-  if(current)updateResourceBrowser(panel,current);
+  if(standalone)updateBrowsePanel(panel,source);
+  else if(current)updateResourceBrowser(panel,current);
   return host;
 }
 function resourceTabFromDock(tab:WorkbenchDock.Tab):ResourceTabConfig{
@@ -3119,7 +3146,6 @@ async function refreshBrowseDownloads(){
   if(!picker.hidden&&trigger===browseVersion)renderPicker();
 }
 const browseSources=new Map<string,BrowseSource>();
-const browsePanels=new Map<string,ReturnType<typeof ResourceBrowser.create>>();
 let activeBrowseTab:WorkbenchDock.Tab|undefined;
 function releaseBrowseSource(id:string){
   if(browseSources.delete(id))void request('source:releaseBrowse',id);
@@ -3153,23 +3179,7 @@ function activateBrowseTab(tab:WorkbenchDock.Tab){
     void inspectBrowserSource(undefined,null,{key,kind:ResourceBrowser.kindFor(key)},{kind:'template',id:sourceId});
   }else{clearResourcePreview();resetInspector();}
 }
-function createBrowsePanel(tab:WorkbenchDock.Tab){
-  if(tab.kind==='inspector')return createResourceBrowser(tab);
-  const source=browseSources.get(tab.state.sourceId);
-  const host=document.createElement('div');host.className='rb-host';host.dataset.resourceBrowser='template';
-  host.onpointerdown=()=>{if(activeBrowseTab!==tab)activateBrowseTab(tab);};
-  const select=(entry:ResourceBrowser.Entry)=>{
-    if(!source||current)return;
-    showDockInspector(tab);
-    void inspectBrowserSource(undefined,null,entry,{kind:'template',id:source.id});
-  };
-  const browser=ResourceBrowser.create(host,tab.state,{
-    label:t,icon:name=>window.i18n.icon(name),select,open:select,
-    newTab:folder=>addResourceDirectoryTab(tab,folder),
-    navigate:()=>{delete tab.state.selected;clearResourcePreview();resetInspector();},
-    thumbnail:async key=>source?(await request<ResourceSourcePreview>('source:browsePreview',source.id,key)).dataUrl??null:null
-  });
-  browsePanels.set(tab.id,browser);
+function updateBrowsePanel({tab,browser}:ResourcePanel,source?:BrowseSource){
   browser.update({
     entries:source?.keys.map(key=>({key,kind:ResourceBrowser.kindFor(key)}))??[],
     rootPath:source?.name??t('resource.browserTemplateFull'),
@@ -3178,7 +3188,6 @@ function createBrowsePanel(tab:WorkbenchDock.Tab){
       action:()=>{syncBrowseSource(tab);browseVersion.click();}
     }
   });
-  return host;
 }
 function mountBrowseDock(){
   window.uiDropdown.enhance(browseRoot);
@@ -3194,14 +3203,14 @@ function mountBrowseDock(){
       const source=browseSources.get(tab.state.sourceId);
       return [source?.name??t('resource.browserTemplateFull'),source?.root,tab.state.title].filter(Boolean).join(' · ');
     },
-    content:createBrowsePanel,onActivate:activateBrowseTab,
+    content:createResourceBrowser,onActivate:activateBrowseTab,
     add:openResourceTabMenu,
     duplicate:tab=>({id:crypto.randomUUID(),kind:tab.kind,state:structuredClone(tab.state)}),
     canDuplicate:tab=>tab.kind==='browse',
     canClose:tab=>tab.kind==='inspector'||!!resourceDock?.tabs().some(item=>item.kind==='browse'&&item.id!==tab.id),
     disposeTab:tab=>{
       if(tab.kind==='inspector'){resourceInspector.hidden=true;element('manage-view').append(resourceInspector);return;}
-      browsePanels.get(tab.id)?.dispose();browsePanels.delete(tab.id);
+      resourceBrowsers.get(tab.id)?.browser.dispose();resourceBrowsers.delete(tab.id);
       const id=tab.state.sourceId;
       if(id&&!resourceDock?.tabs().some(item=>item.state?.sourceId===id))releaseBrowseSource(id);
       if(activeBrowseTab===tab)activeBrowseTab=undefined;

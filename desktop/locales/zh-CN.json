@@ -1090,6 +1090,8 @@
   "resource.browserImport": "复制到资源包",
   "resource.browserImported": "已复制到 {path}",
   "resource.browserMore": "加载更多",
+  "resource.flat": "平铺",
+  "resource.flatHint": "直接显示当前目录和所有子目录中的文件",
   "resource.allFiles": "全部资源",
   "resource.fileType": "文件类型",
   "resource.kind.texture": "贴图",

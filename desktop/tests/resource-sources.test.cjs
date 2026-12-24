@@ -499,6 +499,10 @@ test('资源计数覆盖全部匹配文件，命名空间切换回退到可见�
   const minecraft=filteredListing(snapshot,state);
   assert.equal(minecraft.count,2);
   assert.equal(minecraft.shown.length,0);
+  const flat=filteredListing(snapshot,{folder:state.folder,flat:true});
+  assert.deepEqual(Array.from(flat.shown,entry=>entry.key),entries.slice(0,2).map(entry=>entry.key));
+  assert.equal(flat.count,2);
+  assert.equal(filteredListing(snapshot,{folder:state.folder,flat:true,query:'en_us'}).count,0);
   assert.equal(minecraft.directories.byPath.get(state.folder).count,2);
   const mod={...state,namespace:'mod'};
   assert.equal(filteredListing(snapshot,mod).folder,'');
