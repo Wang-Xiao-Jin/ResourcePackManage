@@ -210,10 +210,10 @@ async function neteaseReader(ref){
   const [base,layers]=await Promise.all([bedrock.cached(record.baseBedrock,record.baseRoot),readNeteaseLayers(record)]);
   return {...effectiveNetease({...record,deltaLayers:layers},base),ref,name:ref.gameVersion};
 }
-async function cachedOfficialArchive(ref,root){
+async function cachedOfficialArchive(ref,root,localOnly=false){
   if(ref?.sourceId==='netease-configured')return neteaseReader(ref);
-  if(ref?.sourceId==='Mojang/bedrock-samples')return bedrock.cached(ref,root);
-  if(ref?.sourceId==='mojang-java')return official.cachedArchive(ref);
+  if(ref?.sourceId==='Mojang/bedrock-samples')return bedrock.cached(ref,root,localOnly);
+  if(ref?.sourceId==='mojang-java')return official.cachedArchive(ref,localOnly);
   return null;
 }
 async function saveProjects(updated){const temp=registry+'.'+require('node:crypto').randomUUID();await fs.writeFile(temp,JSON.stringify(updated),'utf8');try{await fs.rename(temp,registry);}finally{await fs.rm(temp,{force:true});}}
@@ -914,15 +914,18 @@ const actions={
     return sourceSummary(await bedrock.download(ref,root));
   },
   'source:releaseBrowse'(id){standaloneSources.delete(id);},
+  'source:downloaded'(edition){
+    return edition==='java'?official.downloadedRefs():bedrock.downloadedRefs();
+  },
   async 'source:browse'({kind,ref,root,sourceId}){
     let reader;
-    if(kind==='official')reader=await cachedOfficialArchive(ref,root);
+    if(kind==='official')reader=await cachedOfficialArchive(ref,root,true);
     else if(kind==='root'){
       const previous=standaloneSources.get(sourceId)?.reader;
       if(!previous?.roots?.includes(root))throw localizedError('resource.templateInvalidConfig');
       reader=previous.ref.distribution==='local'
         ?await archiveSource(previous.path,{root,edition:previous.ref.edition})
-        :await cachedOfficialArchive(previous.ref,root);
+        :await cachedOfficialArchive(previous.ref,root,true);
     }else{
       const directory=kind==='directory';
       const file=await choose(t('main.dialog.openPack'),directory,[{name:'ZIP / JAR',extensions:['zip','jar','mcpack']}]);

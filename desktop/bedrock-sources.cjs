@@ -127,15 +127,33 @@ function bedrockCatalog(directory,fetcher){
     const root=path.join(directory,'revisions',ref.revision);
     return {root,stamp:path.join(root,'digest')};
   }
-  async function identity(ref){
+  async function localRows(){
+    if(rows)return rows;
+    try{return JSON.parse(await fs.readFile(manifest,'utf8'));}
+    catch(error){if(error.code==='ENOENT')return [];throw error;}
+  }
+  async function downloadedRefs(){
+    const refs=[];
+    for(const {ref} of await localRows()){
+      const file=files(ref);
+      try{
+        const digest=await fs.readFile(file.stamp,'utf8');
+        if(!/^[a-f0-9]{64}$/.test(digest))continue;
+        await fs.access(path.join(file.root,digest+'.zip'));
+        refs.push({...ref,digest});
+      }catch(error){if(error.code!=='ENOENT')throw error;}
+    }
+    return refs;
+  }
+  async function identity(ref,localOnly=false){
     files(ref);
-    await ensureCatalog();
-    const row=rows.find(({ref:known})=>sameSource(known,{...ref,digest:known.digest}));
+    if(!localOnly)await ensureCatalog();
+    const row=(await localRows()).find(({ref:known})=>sameSource(known,{...ref,digest:known.digest}));
     if(!row)throw new Error('Bedrock samples identity mismatch');
     return row.ref;
   }
-  async function cached(ref,root){
-    const verified=await identity(ref);
+  async function cached(ref,root,localOnly=false){
+    const verified=await identity(ref,localOnly);
     const file=files(ref);
     let digest;
     try{digest=await fs.readFile(file.stamp,'utf8');}catch(error){if(error.code==='ENOENT')return null;throw error;}
@@ -181,7 +199,7 @@ function bedrockCatalog(directory,fetcher){
     await jobs.get(ref.revision);
     return cached(ref,root);
   }
-  return {versions,download,cached,setSource,getSource};
+  return {versions,download,cached,downloadedRefs,setSource,getSource};
 }
 
 function neteaseBaseline({neteaseVersion,baseBedrock=null,deltaLayers=[]}){

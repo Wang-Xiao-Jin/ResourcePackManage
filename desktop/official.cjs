@@ -165,12 +165,30 @@ function catalog(directory,fetcher) {
     return legacy&&await verifiedClientFile(legacy,spec)?legacy:null;
   }
   const lockedJobs=new Map();
-  async function cachedArchive(ref){
+  async function localManifest(){
+    await ready;
+    if(manifest)return manifest;
+    try{return JSON.parse(await fs.readFile(path.join(directory,'manifest.json'),'utf8'));}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+  }
+  async function downloadedRefs(){
+    const list=await localManifest();
+    if(!list)return [];
+    const names=new Set(await fs.readdir(directory)),refs=[];
+    for(const entry of list.versions){
+      if(!names.has(entry.sha1+'.json'))continue;
+      const spec=await descriptor(entry.id,list,entry).catch(()=>null);
+      if(spec&&(names.has(spec.sha1+'.jar')||hashes.get(entry.id)===spec.sha1))refs.push(javaRef(entry,spec.sha1));
+    }
+    return refs;
+  }
+  async function cachedArchive(ref,localOnly=false){
     if(ref?.sourceId!=='mojang-java'||ref.edition!=='java'||ref.distribution!=='java')return null;
-    if(!manifest)await releases();
-    const entry=manifest?.versions.find(item=>item.id===ref.gameVersion&&item.sha1===ref.revision);
+    if(!localOnly&&!manifest)await releases();
+    const list=localOnly?await localManifest():manifest;
+    const entry=list?.versions.find(item=>item.id===ref.gameVersion&&item.sha1===ref.revision);
     if(!entry||javaRef(entry).channel!==ref.channel)return null;
-    const spec=await descriptor(entry.id,undefined,entry);
+    const spec=await descriptor(entry.id,localOnly?list:undefined,entry);
     if(ref.digest&&ref.digest!==spec.sha1)return null;
     const file=await cachedSourceClient(entry.id,spec);
     return file?archiveSource(file,{edition:'java',ref:javaRef(entry,spec.sha1)}):null;
@@ -359,6 +377,6 @@ function catalog(directory,fetcher) {
     const downloaded=await downloadSource(ref);
     return readClient(downloaded.file,ref.gameVersion).format;
   }
-  return {releases,versions,downloadSource,cachedArchive,sourceFormat,client:id=>enqueue(id).promise,status,manage,readClientAsset,extractedAssetPath,localClient,languageDescription,templateAssets,prepareTemplateAssets:id=>templateAssetIndex(id,true),async languageClient(id,spec){await enqueue(id,'normal',spec).promise;const result=await localClient(id);if(result?.sha1!==spec.sha1)throw localizedError('official.error.checksumMismatch');return result;},async save(config){await ready;const value=validateSource(config);await write('download-source.json',JSON.stringify(value));settings=value;}};
+return {releases,versions,downloadedRefs,downloadSource,cachedArchive,sourceFormat,client:id=>enqueue(id).promise,status,manage,readClientAsset,extractedAssetPath,localClient,languageDescription,templateAssets,prepareTemplateAssets:id=>templateAssetIndex(id,true),async languageClient(id,spec){await enqueue(id,'normal',spec).promise;const result=await localClient(id);if(result?.sha1!==spec.sha1)throw localizedError('official.error.checksumMismatch');return result;},async save(config){await ready;const value=validateSource(config);await write('download-source.json',JSON.stringify(value));settings=value;}};
 }
 module.exports={catalog,profiles,convertible,packFields,readClient,resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease};

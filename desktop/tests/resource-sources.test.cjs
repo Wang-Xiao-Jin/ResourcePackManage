@@ -218,6 +218,10 @@ test('阶段 1 来源目录保留 Java 通道和基岩分页修订，刷新失�
   downloadBytes=bytes;
   const [download,again]=await Promise.all([bedrock.download(first.versions[0].ref),bedrock.download(first.versions[0].ref)]);
   assert.deepEqual(download.ref,again.ref);
+  const localCatalog=bedrockCatalog(sampleDirectory,fail);
+  const [installed]=await localCatalog.downloadedRefs();
+  assert.deepEqual(installed,download.ref);
+  assert.deepEqual((await localCatalog.cached(installed,undefined,true)).keys,download.keys);
   assert.equal(calls.filter(url=>url.includes('codeload')).length,2);
   await assert.rejects(bedrock.cached({...download.ref,channel:'preview'}),/identity mismatch/);
   await assert.rejects(bedrock.cached({...download.ref,gameVersion:'1.21.99'}),/identity mismatch/);

@@ -2006,7 +2006,8 @@ function openResourceTabMenu(target:WorkbenchDock.Tab){
     ['resource.browserTemplate',()=>addResourceTab('template','missing',target.id)],
     ['resource.browserTemplateFull',()=>addResourceTab('template','full',target.id)]
   ]:[
-    ['resource.templateOfficialVersion',()=>element('browse-version').click()],
+    ['downloaded',openDownloadedMenu],
+    ['available',()=>element('browse-version').click()],
     ['resource.templateDirectory',()=>element('browse-directory').click()],
     ['resource.templateArchive',()=>element('browse-archive').click()]
   ],true);
@@ -3071,6 +3072,39 @@ element('template-settings-save').onclick=async()=>{
 };
 type BrowseSource={id:string;name:string;keys:string[];roots?:string[];root?:string|null};
 const browseRoot=element<HTMLSelectElement>('browse-root');
+const downloadedSelect=element<HTMLSelectElement>('browse-downloaded');
+const downloadedRefs=new Map<string,CatalogSourceRef>();
+let downloadedRequest=0;
+function openDownloadedMenu(){
+  downloadedSelect.parentElement?.querySelector<HTMLButtonElement>('.c-select-trigger')?.click();
+}
+async function refreshBrowseDownloads(){
+  const sequence=++downloadedRequest;
+  const editions=['java','bedrock'] as const;
+  const results=await Promise.allSettled(editions.map(edition=>request<CatalogSourceRef[]>('source:downloaded',edition)));
+  if(sequence!==downloadedRequest||current)return;
+  downloadedRefs.clear();
+  const options:HTMLOptionElement[]=[];
+  for(const result of results){
+    if(result.status==='rejected'){text('notice',String(result.reason));continue;}
+    for(const ref of result.value){
+      const id=catalogSourceIdentity(ref);
+      downloadedRefs.set(id,ref);
+      options.push(new Option(editionName(ref.edition)+' · '+ref.gameVersion,id));
+    }
+  }
+  const prompt=new Option(t(options.length?'downloaded':'settings.clients.noCached'),'');
+  prompt.disabled=true;
+  downloadedSelect.replaceChildren(prompt,...options);
+  downloadedSelect.value='';
+  downloadedSelect.disabled=!options.length;
+  window.uiDropdown.sync(downloadedSelect);
+}
+downloadedSelect.onchange=()=>{
+  const ref=downloadedRefs.get(downloadedSelect.value);
+  downloadedSelect.value='';window.uiDropdown.sync(downloadedSelect);
+  if(ref)void task(()=>browseSource('official',ref));
+};
 const browseSources=new Map<string,BrowseSource>();
 const browsePanels=new Map<string,ReturnType<typeof ResourceBrowser.create>>();
 let activeBrowseTab:WorkbenchDock.Tab|undefined;
@@ -3082,11 +3116,12 @@ function syncBrowseSource(tab:WorkbenchDock.Tab){
   const source=browseSources.get(tab.state.sourceId);
   text('browse-name',source?.name??'');
   browseRoot.replaceChildren(...(source?.roots??[]).map(root=>new Option(root||'/',root)));
-  browseRoot.hidden=browseRoot.options.length<2;
+  element('browse-root-field').hidden=browseRoot.options.length<2;
   if(source?.root===null){
     const prompt=new Option(t('resource.templateAssetsRoot'),'',true,true);
     prompt.disabled=true;browseRoot.add(prompt,0);
   }else browseRoot.value=source?.root??'';
+  window.uiDropdown.sync(browseRoot);
 }
 function activateBrowseTab(tab:WorkbenchDock.Tab){
   if(tab.kind==='inspector'){
@@ -3122,12 +3157,17 @@ function createBrowsePanel(tab:WorkbenchDock.Tab){
   browser.update({
     entries:source?.keys.map(key=>({key,kind:ResourceBrowser.kindFor(key)}))??[],
     rootPath:source?.name??t('resource.browserTemplateFull'),
-    emptyState:source?.keys.length?undefined:{message:t(source?'resource.templateAssetsRoot':'graph.chooseVersion'),
-      actionLabel:t('resource.templateArchive'),action:()=>{syncBrowseSource(tab);element('browse-archive').click();}}
+    emptyState:source?.keys.length?undefined:source?{message:t('resource.templateAssetsRoot')}:{
+      message:t('resource.templateOfficialVersion'),actionLabel:t('graph.chooseVersion'),
+      action:()=>{syncBrowseSource(tab);if(downloadedRefs.size)openDownloadedMenu();else element('browse-version').click();}
+    }
   });
   return host;
 }
 function mountBrowseDock(){
+  downloadedSelect.replaceChildren(new Option(t('graph.loading'),''));
+  downloadedSelect.disabled=true;
+  window.uiDropdown.enhance(downloadedSelect);window.uiDropdown.enhance(browseRoot);
   const blank=()=>({id:crypto.randomUUID(),kind:'browse',state:{}});
   const layout=(tabs:WorkbenchDock.Tab[]):WorkbenchDock.Node=>({axis:'x',ratio:.73,first:{tabs},second:{tabs:[{id:'inspector',kind:'inspector'}]}});
   resourceDock=WorkbenchDock.mount(resourceDockHost,{
@@ -3170,7 +3210,7 @@ bindRelease('browse-version',{catalog:true,ids:()=>Array.from(pickerSources.keys
   choose:id=>finishRelease(()=>void task(async()=>{
     const row=pickerSources.get(id);
     const ready=row&&await ensureVersionSource(row);
-    if(ready)await browseSource('official',ready.ref);
+    if(ready){await browseSource('official',ready.ref);void refreshBrowseDownloads();}
   }))});
 for(const kind of ['archive','directory'])element('browse-'+kind).onclick=()=>void task(()=>browseSource(kind));
 browseRoot.onchange=()=>void task(()=>browseSource('root'));
@@ -3181,6 +3221,7 @@ function render(){
   if(!current){
     if(!resourceDock)mountBrowseDock();
     else if(activeBrowseTab)activateBrowseTab(activeBrowseTab);
+    void refreshBrowseDownloads();
     return;
   }
   ensureResourceDock(current);
