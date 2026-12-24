@@ -7,8 +7,8 @@ namespace ResourceBrowser {
   export type Snapshot={entries:Entry[];available?:boolean;loading?:boolean;message?:string;emptyState?:EmptyState;rootPath:string;pathSource?:string;directoryOnly?:boolean;namespaces?:string[];overlays?:string[];revision?:string};
   type Options={
     label:(key:string,values?:Record<string,string|number>)=>string;icon:(key:string)=>string;
-    change:()=>void;navigate:(folder:string)=>void;select:(entry:Entry)=>void;open:(entry:Entry)=>void;
-    menu:(event:MouseEvent,entry:Entry)=>void;newTab:(folder:string)=>void;
+    change?:()=>void;navigate:(folder:string)=>void;select:(entry:Entry)=>void;open:(entry:Entry)=>void;
+    menu?:(event:MouseEvent,entry:Entry)=>void;newTab?:(folder:string)=>void;
     directoryMenu?:(event:MouseEvent,folder:string)=>void;
     thumbnail:(key:string)=>Promise<string|null>;cached?:(key:string)=>string|undefined;badge?:(key:string)=>HTMLElement|null;
     graph?:ResourceRelations.Options;graphScope?:string;
@@ -98,7 +98,8 @@ namespace ResourceBrowser {
     reveal.innerHTML=options.icon('logs');
     separate.innerHTML=options.icon('external');
     reveal.setAttribute('aria-expanded','false');
-    pathActions.append(reveal,separate);
+    pathActions.append(reveal);
+    if(options.newTab)pathActions.append(separate);
     breadcrumbRow.append(pathActions);
     const fullPath=document.createElement('output');fullPath.className='rb-path';fullPath.hidden=true;
     const pathValue=document.createElement('span'),pathSource=document.createElement('small');
@@ -109,7 +110,7 @@ namespace ResourceBrowser {
       fullPath.hidden=!fullPath.hidden;
       reveal.setAttribute('aria-expanded',String(!fullPath.hidden));
     };
-    separate.onclick=()=>options.newTab(state.folder??'');
+    separate.onclick=()=>options.newTab?.(state.folder??'');
     const search=document.createElement('input');search.type='search';search.className='rb-search';
     const namespace=document.createElement('select'),kind=document.createElement('select'),overlay=document.createElement('select');
     namespace.className='rb-namespace';kind.className='rb-kind';overlay.className='rb-overlay';
@@ -180,7 +181,7 @@ namespace ResourceBrowser {
       label:options.label('resource.resizeTreeHint'),controls:tree.id,preferred:state.treeWidth,
       initial:available=>Math.max(156,Math.min(234,Math.round(available*.29))),minimum:88,maximum:460,reserve:148,
       apply:width=>body.style.setProperty('--rb-tree-width',`${width}px`),
-      save:width=>{if(width===undefined)delete state.treeWidth;else state.treeWidth=width;options.change();}
+      save:width=>{if(width===undefined)delete state.treeWidth;else state.treeWidth=width;options.change?.();}
     });
     let snapshot:Snapshot={entries:[],rootPath:''},frame=0,paintedState='',paintedNamespace:string|undefined;
     const expanded=new Set(state.expanded??['assets','assets/minecraft']);
@@ -304,7 +305,7 @@ namespace ResourceBrowser {
     };
     function save(){
       state.expanded=[...expanded];
-      options.change();
+      options.change?.();
     }
     function navigate(folder:string){
       if(state.folder!==folder)state.query='';
@@ -412,7 +413,7 @@ namespace ResourceBrowser {
         const card=button('',()=>choose(entry),'generic-resource-card rb-item rb-item-file');
         card.dataset.resourceKey=entry.key;card.title=entry.key;
         card.ondblclick=()=>options.open(entry);
-        card.oncontextmenu=event=>{event.preventDefault();choose(entry);options.menu(event,entry);};
+        card.oncontextmenu=event=>{event.preventDefault();choose(entry);options.menu?.(event,entry);};
         const iconName=iconForEntry(entry);
         card.onpointerenter=event=>showHoverEntry(entry,iconName,event.clientX,event.clientY);
         card.onpointermove=event=>{if(!hoverCard.hidden)positionHover(event.clientX,event.clientY);};

@@ -159,7 +159,7 @@ function startSilentPrewarm(view:PackView):void{
   window.setTimeout(()=>void step(),120);
 }
 let currentScreenId='landing';
-const workspaceModes={manage:{view:'manage-view',title:'textures',project:true},draw:{view:'draw-workbench',title:'nav.draw',project:false},
+const workspaceModes={manage:{view:'manage-view',title:'textures',project:false},draw:{view:'draw-workbench',title:'nav.draw',project:false},
   tools:{view:'tools-view',title:'nav.tools',project:false},'format-code':{view:'format-code-view',title:'formatCode.title',project:false},
   'mc-lang':{view:'mc-lang-view',title:'mcLang.title',project:true},'pack-info':{view:'pack-info-view',title:'packInfo.nav',project:true}};
 let currentWorkspaceMode:keyof typeof workspaceModes='manage';
@@ -1090,7 +1090,7 @@ function isModelPreviewableKey(key:string):boolean{
   if(lower.endsWith('.png')&&/(^|\/)textures\/entity\//.test(lower))return true;
   return false;
 }
-async function loadInspectorModelPreview(view:PackView,key:string,source:string|undefined,sequence:number){
+async function loadInspectorModelPreview(view:PackView|null,key:string,source:string|undefined,sequence:number){
   const modelsApi=window.workbench?.models;
   const cw=window.creatorWorkspace;
   const card=document.getElementById('inspector-model-card');
@@ -1098,8 +1098,9 @@ async function loadInspectorModelPreview(view:PackView,key:string,source:string|
   const slotsEl=document.getElementById('inspector-model-slots');
   if(!modelsApi||!cw||!card||!vpHost||!slotsEl)return;
   try{
-    const res=await modelsApi.previewPackModel({root:view.root,version:view.version,key,source});
-    if(!res.ok||current?.root!==view.root||current.version!==view.version||sequence!==resourcePreviewSequence)return;
+    const res=view?await modelsApi.previewPackModel({root:view.root,version:view.version,key,source})
+      :await request<{ok:boolean;value:OpenedModelPayload}>('source:browsePreview',source,key,true);
+    if(!res.ok||current?.root!==view?.root||current?.version!==view?.version||sequence!==resourcePreviewSequence)return;
     const payload=res.value;
     disposeInspectorModelPreview();
     card.hidden=false;
@@ -1117,6 +1118,9 @@ async function loadInspectorModelPreview(view:PackView,key:string,source:string|
     }
     const paintBtn=document.getElementById('inspector-open-creator-paint');
     const prevBtn=document.getElementById('inspector-open-creator-preview');
+    if(paintBtn)paintBtn.hidden=!view;
+    if(prevBtn)prevBtn.hidden=!view;
+    if(!view)return;
     if(paintBtn)paintBtn.onclick=()=>{setWorkspaceMode('draw');void cw.openFromPack({root:view.root,version:view.version,key,source,subMode:'paint'});};
     if(prevBtn)prevBtn.onclick=()=>{setWorkspaceMode('draw');void cw.openFromPack({root:view.root,version:view.version,key,source,subMode:'preview'});};
   }catch{}
@@ -2474,10 +2478,10 @@ element('resource-directory-read-clipboard').onclick=()=>void selectDirectoryIma
 element<HTMLFormElement>('resource-directory-form').onsubmit=event=>{event.preventDefault();void processDirectoryPlan();};
 element('resource-directory-skip').onclick=()=>void processDirectoryPlan('skip');
 element('resource-directory-overwrite').onclick=()=>void processDirectoryPlan('overwrite');
-async function inspectBrowserSource(tab:WorkbenchDock.Tab|undefined,view:PackView,entry:ResourceBrowser.Entry,source:ResourceSource){
+async function inspectBrowserSource(tab:WorkbenchDock.Tab|undefined,view:PackView|null,entry:ResourceBrowser.Entry,source:ResourceSource){
   clearResourcePreview();activeKey='';
   resourceSelection=entry.key;
-  inspectorTemplateSource=source;
+  inspectorTemplateSource=view?source:null;
   const sequence=resourcePreviewSequence;
   element('inspect-empty').hidden=true;element('inspect-detail').hidden=true;element('generic-detail').hidden=false;
   text('inspect-name',entry.key.split('/').at(-1)??entry.key);text('generic-path',entry.key);
@@ -2485,11 +2489,12 @@ async function inspectBrowserSource(tab:WorkbenchDock.Tab|undefined,view:PackVie
   const image=element<HTMLImageElement>('resource-image'),audio=element<HTMLAudioElement>('resource-audio'),preview=element('resource-source-text');
   image.hidden=true;image.removeAttribute('src');
   element('generic-actions').replaceChildren();
-  if(tab)appendBrowserActions(element('generic-actions'),browserSourceActions(tab,view,entry));
+  if(tab&&view)appendBrowserActions(element('generic-actions'),browserSourceActions(tab,view,entry));
   if(isModelPreviewableKey(entry.key))void loadInspectorModelPreview(view,entry.key,source.id||source.kind,sequence);
   try{
-    const result=await request<ResourceSourcePreview>('resource:sourcePreview',sourceContext(view),source,entry.key);
-    if(current?.root!==view.root||current.version!==view.version||sequence!==resourcePreviewSequence)return false;
+    const result=view?await request<ResourceSourcePreview>('resource:sourcePreview',sourceContext(view),source,entry.key)
+      :await request<ResourceSourcePreview>('source:browsePreview',source.id,entry.key);
+    if(current?.root!==view?.root||current?.version!==view?.version||sequence!==resourcePreviewSequence)return false;
     if(result.kind==='texture'&&result.dataUrl){image.src=result.dataUrl;image.hidden=false;}
     if(result.kind==='audio'&&result.dataUrl){audio.src=result.dataUrl;audio.hidden=false;}
     if(result.kind==='text'&&result.text!==undefined){preview.textContent=result.text;preview.hidden=false;}
@@ -3060,8 +3065,60 @@ element('template-settings-save').onclick=async()=>{
   }catch(error){if(active()){tab.state.mode=prior.mode;tab.state.sourceIds=prior.sourceIds;tab.state.officialRef=prior.officialRef;text('template-settings-status',String(error));}}
   finally{templateSettingsSubmitting=false;unlock();if(active())renderTemplateSettings();}
 };
+type BrowseSource={id:string;name:string;keys:string[];roots?:string[];root?:string|null};
+const browseHost=element('browse-host'),browseRoot=element<HTMLSelectElement>('browse-root');
+let standaloneBrowser:ReturnType<typeof ResourceBrowser.create>|undefined;
+function mountStandaloneBrowser(source?:BrowseSource){
+  standaloneBrowser?.dispose();
+  clearResourcePreview();resetInspector();
+  const state:ResourceBrowser.State={};
+  const select=(entry:ResourceBrowser.Entry)=>{
+    if(source&&!current)void inspectBrowserSource(undefined,null,entry,{kind:'template',id:source.id});
+  };
+  standaloneBrowser=ResourceBrowser.create(browseHost,state,{
+    label:t,icon:name=>window.i18n.icon(name),select,open:select,
+    navigate:()=>{clearResourcePreview();resetInspector();},
+    thumbnail:async key=>source?(await request<ResourceSourcePreview>('source:browsePreview',source.id,key)).dataUrl??null:null
+  });
+  standaloneBrowser.update({
+    entries:source?.keys.map(key=>({key,kind:ResourceBrowser.kindFor(key)}))??[],
+    rootPath:source?.name??t('resource.browserTemplateFull'),
+    emptyState:source?.keys.length?undefined:{message:t(source?'resource.templateAssetsRoot':'graph.chooseVersion'),
+      actionLabel:t('resource.templateArchive'),action:()=>element('browse-archive').click()}
+  });
+}
+async function browseSource(kind:string,ref?:CatalogSourceRef){
+  const source=await request<BrowseSource|null>('source:browse',{kind,ref,root:kind==='root'?browseRoot.value:undefined});
+  if(!source||current)return;
+  text('browse-name',source.name);
+  browseRoot.replaceChildren(...(source.roots??[]).map(root=>new Option(root||'/',root)));
+  browseRoot.hidden=browseRoot.options.length<2;
+  if(source.root===null){
+    const prompt=new Option(t('resource.templateAssetsRoot'),'',true,true);
+    prompt.disabled=true;browseRoot.add(prompt,0);
+  }
+  else browseRoot.value=source.root??'';
+  mountStandaloneBrowser(source);
+}
+bindRelease('browse-version',{catalog:true,ids:()=>Array.from(pickerSources.keys()),initialEdition:()=>'java',
+  choose:id=>finishRelease(()=>void task(async()=>{
+    const row=pickerSources.get(id);
+    const ready=row&&await ensureVersionSource(row);
+    if(ready)await browseSource('official',ready.ref);
+  }))});
+for(const kind of ['archive','directory'])element('browse-'+kind).onclick=()=>void task(()=>browseSource(kind));
+browseRoot.onchange=()=>void task(()=>browseSource('root'));
 function render(){
-  if(!current)return;
+  element('browse-tools').hidden=!!current;
+  element('manage-view').querySelector<HTMLElement>('.wb-menubar')!.hidden=!current;
+  browseHost.hidden=!!current;
+  element('resource-project-notes').hidden=!current;
+  if(!current){
+    element('manage-resource-mount').append(resourceInspector);
+    resourceInspector.hidden=false;
+    if(!standaloneBrowser)mountStandaloneBrowser();
+    return;
+  }
   ensureResourceDock(current);
   for(const panel of resourceBrowsers.values())updateResourceBrowser(panel,current);
 }
@@ -3130,6 +3187,12 @@ async function refreshHeaderPackSummary():Promise<void>{
   if(current===view){img.hidden=true;img.removeAttribute('src');fb.hidden=false;}
 }
 function showPack(data:PackView,reset=true,navigate=true){
+  if(standaloneBrowser){
+    standaloneBrowser.dispose();standaloneBrowser=undefined;
+    resourceInspector.hidden=true;element('manage-view').append(resourceInspector);
+    browseRoot.hidden=true;text('browse-name','');
+    element('resource-project-notes').hidden=false;
+  }
   const previous=current,contextSwitched=previous?.root!==data.root||previous?.version!==data.version;
   if(reset||contextSwitched){clearResourcePreview();resetInspector();textureProjects.clear();}
   if(contextSwitched){clearProjectDrafts();thumbCache.clear();prewarmToken++;element('texture-menu').hidden=true;}

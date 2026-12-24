@@ -17,7 +17,7 @@
         </nav>
       </div>
       <nav id="rail-project-nav" class="topbar-nav" aria-label="工作模式" data-i18n-aria-label="nav.workMode">
-        <button id="mode-manage" type="button" class="nav-pill" aria-pressed="false" data-icon="folder" hidden title="资源库" aria-label="资源库" data-i18n-title="nav.manage"><span data-i18n="nav.manage">资源库</span></button>
+        <button id="mode-manage" type="button" class="nav-pill" aria-pressed="false" data-icon="folder" title="资源库" aria-label="资源库" data-i18n-title="nav.manage"><span data-i18n="nav.manage">资源库</span></button>
         <button id="mode-draw" type="button" class="nav-pill" aria-pressed="false" data-icon="edit" title="创作台" aria-label="创作台" data-i18n-title="nav.draw"><span data-i18n="nav.draw">创作台</span></button>
         <button id="mode-pack-info" type="button" class="nav-pill" aria-pressed="false" data-icon="packInfo" hidden data-i18n-title="packInfo.nav" data-i18n-aria-label="packInfo.nav"><span data-i18n="packInfo.nav">包信息</span></button>
         <button id="mode-mc-lang" type="button" class="nav-pill" aria-pressed="false" data-icon="fileLang" hidden data-i18n-title="mcLang.title" data-i18n-aria-label="mcLang.title"><span data-i18n="mcLang.title">翻译键</span></button>
@@ -139,6 +139,13 @@
         </div>
 
         <div id="manage-view">
+          <div id="browse-tools" class="workspace-toolbar" hidden>
+            <button id="browse-version" type="button" data-i18n="resource.templateOfficialVersion"></button>
+            <button id="browse-directory" type="button" data-i18n="resource.templateDirectory"></button>
+            <button id="browse-archive" type="button" data-i18n="resource.templateArchive"></button>
+            <select id="browse-root" data-i18n-aria-label="resource.templateAssetsRoot" hidden></select>
+            <span id="browse-name"></span>
+          </div>
           <div class="workspace-toolbar wb-menubar" role="menubar" aria-label="资源库菜单">
             <div class="wb-menubar-left">
               <div class="wb-menu-item">
@@ -178,7 +185,7 @@
                 <div class="ed-row"><input id="tree-create-input" type="text" placeholder="名称 (小写字母/数字/下划线)" data-i18n-placeholder="resource.folderNameHint"></div>
                 <div class="ed-row"><button id="tree-create-ok" type="button" class="btn-sm primary" data-i18n="dialog.create">创建</button><button id="tree-create-cancel" type="button" class="btn-sm" data-i18n="dialog.cancel">取消</button></div>
           </div>
-          <div id="manage-resource-mount" class="resource-browser-mount"><div id="resource-browser-dock"></div></div>
+          <div id="manage-resource-mount" class="resource-browser-mount"><div id="resource-browser-dock"></div><div id="browse-host" class="rb-host" style="flex:1" hidden></div></div>
           <dialog id="resource-source-import" class="wb-dialog" data-variant="form" aria-labelledby="resource-source-title">
             <form id="resource-source-form">
               <div class="dialog-head"><h2 id="resource-source-title" data-i18n="resource.browserImport"></h2><button type="button" data-dialog-cancel="resource-source-cancel" data-i18n="close"></button></div>

@@ -21,6 +21,7 @@ methods.push('mcLang:status','mcLang:update','mcLang:readTemplate','mcLang:open'
 methods.push('resource:sidecarImage');
 methods.push('version:rules','resource:thumbnails','resource:createTemplate','pack:getInfo','pack:saveInfo','pack:getCover','pack:saveCover','pack:pickCover','pack:deleteCover');
 methods.push('pack:listInfoSources','pack:previewInfoSource','pack:pickInfoSource');
+methods.push('source:browse','source:browsePreview');
 methods.push('source:catalog','source:download','source:pickArchive','source:archive','source:neteaseVersions','source:neteaseDiff','source:saveNetease','source:addVariant','source:probe','previewCache:get','previewCache:put','previewCache:clear');
 methods.push('stage4:rules:list','stage4:rules:read','stage4:rules:reload','stage4:rules:enabled','stage4:rules:edit','stage4:rules:trial');
 methods.push('stage4:pack:pick','stage4:pack:baseline','stage4:pack:layer','stage4:pack:preview','stage4:pack:openDraft','stage4:pack:saveDraft','stage4:pack:export','stage4:pack:report','stage4:model:pick','stage4:model:preview','stage4:model:export');

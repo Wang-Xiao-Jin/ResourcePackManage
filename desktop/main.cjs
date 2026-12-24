@@ -40,9 +40,10 @@ const {sameSource,atomicWrite}=require('./source-catalog.cjs');
 const bedrock=bedrockCatalog(sourceCachePath(app.getPath('userData'),'bedrock'),(...args)=>require('electron').net.fetch(...args));
 void official.status().then(({settings})=>bedrock.setSource({source:settings.bedrockSource,custom:settings.bedrockCustom})).catch(()=>{});
 const sourceFiles=new Set();
+let standaloneSource;
 const sourceSummary=({ref,path,reason,root,roots,keys,coverage,locate})=>({ref,path,reason,root,roots,keys,coverage,
   origins:locate?Object.fromEntries(keys.map(key=>[key,locate(key)])):undefined});
-const {archiveSource,directorySource,readDirectoryTemplate,resolveTemplateReaders,mixTemplateSources,externalSources,assertExternalDirectory,resourceKind,previewBytes,templateKey,textLimit,mediaLimit,importLimit}=require('./resource-sources.cjs');
+const {archiveSource,directorySource,readDirectoryTemplate,resolveTemplateReaders,mixTemplateSources,externalSources,assertExternalDirectory,resourceKind,previewBytes,templateKey,textLimit,mediaLimit,importLimit,modelResourceLimit}=require('./resource-sources.cjs');
 const resourceDirectories=externalSources(path.join(app.getPath('userData'),'external-resource-directories.json'));
 let mcLang;
 function getMcLang(){return mcLang??=require('./mc-lang.cjs').createMcLang(path.join(cachePath(app.getPath('userData')),'mc-lang'),official,(...args)=>require('electron').net.fetch(...args));}
@@ -911,6 +912,45 @@ const actions={
     if(ref.edition==='java')return official.downloadSource(ref);
     if(ref.distribution==='netease')throw localizedError('graph.configureNetease');
     return sourceSummary(await bedrock.download(ref,root));
+  },
+  async 'source:browse'({kind,ref,root}){
+    let reader;
+    if(kind==='official')reader=await cachedOfficialArchive(ref,root);
+    else if(kind==='root'){
+      if(!standaloneSource?.reader.roots?.includes(root))throw localizedError('resource.templateInvalidConfig');
+      const previous=standaloneSource.reader;
+      reader=previous.ref.distribution==='local'
+        ?await archiveSource(previous.path,{root,edition:previous.ref.edition})
+        :await cachedOfficialArchive(previous.ref,root);
+    }else{
+      const directory=kind==='directory';
+      const file=await choose(t('main.dialog.openPack'),directory,[{name:'ZIP / JAR',extensions:['zip','jar','mcpack']}]);
+      if(!file)return null;
+      reader=directory?await directorySource(file):await archiveSource(file);
+      if(!directory&&!reader.roots.length)reader=await archiveSource(file,{edition:'bedrock'});
+    }
+    if(!reader||!reader.keys.length&&reader.reason!=='select-root')throw localizedError('resource.error.templateEmpty');
+    const id=require('node:crypto').randomUUID();
+    standaloneSource={id,reader,keys:new Set(reader.keys)};
+    return {id,name:reader.name||reader.ref?.gameVersion,keys:reader.keys,roots:reader.roots,root:reader.root};
+  },
+  async 'source:browsePreview'(id,key,model=false){
+    const source=standaloneSource;
+    if(!source||source.id!==id||!source.keys.has(key))throw localizedError('resource.error.sourcePath');
+    if(model){
+      const preview=require('./models/index.cjs').createModelService({
+        userData:app.getPath('userData'),
+        readCreator:()=>({models:[]}),
+        readPack:(_root,_version,path)=>source.keys.has(path)?source.reader.read(path,
+          resourceKind(path)==='texture'?mediaLimit:modelResourceLimit(path)):null
+      });
+      return preview('previewPackModel',{key,source:id});
+    }
+    const kind=resourceKind(key);
+    if(kind==='binary')return {kind};
+    const bytes=await source.reader.read(key,kind==='text'?textLimit:mediaLimit);
+    if(!bytes)throw localizedError('project.error.missingResource',{path:key});
+    return previewBytes(key,bytes);
   },
   async 'source:pickArchive'({edition='java',gameVersion}={}){
     const file=await choose(t('main.dialog.openPack'),false,[{name:'ZIP / JAR',extensions:['zip','jar','mcpack']}]);
