@@ -11,9 +11,9 @@ A desktop workbench for **Minecraft Java / Bedrock / NetEase** resource pack cre
 - **Unified 2D / 3D Creator Workspace**: Dockable 3D viewports alongside native 2D pixel canvases with Aseprite-inspired controls, compact layer timeline, composite layers, reference layers, and multi-texture parallel painting.
 - **Multi-Format Model Support**: Supports Java models (`.json`), Bedrock geometry (`.geo.json`), GeckoLib, OptiFine CEM (`.jem`/`.jpm`), Blockbench (`.bbmodel`), and standalone model projects (`model.project.json`).
 - **Entity & Skin Template Gallery**: Built-in Java and Bedrock entity/skin presets with texture variant switching, interactive rotation preview, and one-click project creation.
-- **Resource Browser & Relation Graph**: Icon / list / scalable image views, interactive 3D thumbnail inspector, and a pannable/zoomable reference graph.
+- **Resource browser and relation graph** let you browse multiple sources without a project, flatten subfolders and search each version by name or translation key. Icon, list and image views work alongside a 3D inspector and a navigable reference graph.
 - **Multi-Channel Resource Sources**: Supports Java / Bedrock / NetEase channels with mirror configuration, fallback, latency checks, and local version caching.
-- **Cross-Version & Interop Utilities**: Version rule conversion, Java ↔ Bedrock pack interop, pack metadata & language key editing, plus Windows portable/installer packaging scripts.
+- **[Resource pack conversion](desktop/README.md#版本转换)** supports Java version changes, conversion between Java and Bedrock in either direction, and review of NetEase base packs and patches. Save drafts, inspect candidates and export an itemized report.
 - **Bilingual & Themed UI**: Built-in `zh-CN` and `en-US` locales with Dark / Light themes and responsive narrow-window layouts.
 
 ## Quick Start

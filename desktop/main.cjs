@@ -33,7 +33,7 @@ if(!silentTest){
 }
 let _core;
 const core=new Proxy({},{get:(_,prop)=>(_core||(_core=require('./project.cjs')))[prop]});
-const {catalog,convertible,readClient,resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease}=require('./official.cjs');
+const {catalog,convertible,resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease}=require('./official.cjs');
 const official=catalog(cachePath(app.getPath('userData')),(...args)=>require('electron').net.fetch(...args),languageChanged);
 const {bedrockCatalog,neteaseDiff,effectiveNetease}=require('./bedrock-sources.cjs');
 const {sameSource,atomicWrite}=require('./source-catalog.cjs');
@@ -784,7 +784,8 @@ function stage4SourceId(location){
   stage4SourceIds=operation.catch(()=>{});
   return operation;
 }
-const isStage4Draft=value=>value?.schema===1&&['bedrock','netease'].includes(value.target)&&
+const isStage4Draft=value=>value?.schema===1&&['java','bedrock','netease'].includes(value.target)&&
+  (value.sourceEdition===undefined||['java','bedrock'].includes(value.sourceEdition))&&
   typeof value.targetVersion==='string'&&typeof value.draft?.id==='string'&&
   /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value.draft.id);
 async function validateStage4PackDestination(destination){
@@ -792,6 +793,20 @@ async function validateStage4PackDestination(destination){
   await stage4Pack().validateExportDestination(destination,project,directory);
 }
 const stage4NeteaseLayers=[];
+async function conversionClient(version,ref){
+  const client=await official.conversionClient(version,ref);
+  client.languages=await graphLanguages(version,[]);
+  return client;
+}
+async function conversionPair(view,target,ref){
+  const active=view.variantRefs.find(item=>item.variantId===view.version);
+  if(active.edition!=='java'||active.targetGameVersion===compatibleVersion||active.targetGameVersion===target)
+    throw localizedError('conversion.error.unsupportedPair');
+  const from=await conversionClient(active.targetGameVersion,active.sources.find(item=>item.sourceId==='mojang-java'));
+  const to=await conversionClient(target,ref);
+  await unchanged(view.root,view.version);
+  return {from,to};
+}
 async function pickStage4Bedrock(title,gameVersion,root,ref){
   const picked=await choose(t(title),false,[{name:'Bedrock Pack',extensions:['zip','mcpack']}]);
   if(!picked)return null;
@@ -824,15 +839,25 @@ const actions={
   },
   'stage4:rules:trial':(pluginId,kind,ruleId,input,draft)=>rulePluginHost().trial(pluginId,kind,ruleId,input,draft),
   async 'stage4:pack:pick'(directory){
-    const picked=await choose(t('stage4.pickPack'),directory,[{name:'Java Pack',extensions:['zip','jar']}]);
+    const picked=await choose(t('stage4.pickPack'),directory,[{name:'ZIP / JAR / MCPACK',extensions:['zip','jar','mcpack']}]);
     if(!picked)return null;
     const source=await fs.realpath(picked);
     const key=await stage4SourceId(source);
     stage4PackSource=source;
     stage4PackSourceId=key;
-    return {name:path.basename(source),key};
+    const extension=path.extname(source).toLowerCase();
+    const edition=directory?(await fs.readdir(source)).includes('manifest.json')?'bedrock':'java':
+      extension==='.mcpack'?'bedrock':extension==='.jar'?'java':undefined;
+    return {name:path.basename(source),key,edition};
   },
   async 'stage4:pack:baseline'(target,targetVersion,baseVersion,root,targetRef,baseRef){
+    stage4PackPlan=null;
+    stage4PackBaseline=null;
+    if(target==='java'){
+      const client=await conversionClient(targetVersion,targetRef);
+      stage4PackBaseline={target,targetVersion,reader:client.reader,client};
+      return {name:'Java · '+targetVersion+' · '+[client.format].flat().join('.')};
+    }
     let reader,configuredLayers;
     const catalogRef=target==='netease'?(baseRef??(targetRef?.sourceId==='Mojang/bedrock-samples'?targetRef:undefined)):targetRef;
     if(targetRef?.sourceId==='netease-configured'&&targetRef.digest&&target==='netease'&&targetRef.gameVersion===targetVersion){
@@ -870,10 +895,10 @@ const actions={
   },
   async 'stage4:pack:preview'(request){
     stage4PackPlan=null;
-    const {source,target,targetVersion,resourceKeys,draft,overrides,sourceVersion,sourceRoot,layerIds}=request;
+    const {source,sourceEdition,sourceDistribution,target,targetVersion,resourceKeys,draft,overrides,sourceVersion,sourceRoot,layerIds}=request;
     if(source==='file'&&!stage4PackSource||source!=='file'&&(source!=='variant'||!project))
       throw localizedError('stage4.selectSource');
-    const identity=source==='file'?{sourcePath:stage4PackSource,sourceId:stage4PackSourceId,sourceVersion,sourceRoot}:{root:project,variants:request.variants};
+    const identity=source==='file'?{sourcePath:stage4PackSource,sourceId:stage4PackSourceId,sourceEdition,sourceDistribution,sourceVersion,sourceRoot}:{root:project,variants:request.variants};
     const host=rulePluginHost();
     const reload=host.reload();
     if(!reload.ok)return {ruleReload:{errors:reload.errors,snapshotId:reload.snapshot.id}};
@@ -884,6 +909,16 @@ const actions={
     if(target==='netease'&&(!layers.length||layers.some(layer=>!layer)))throw localizedError('stage4.layerRequired');
     const baseline=target==='netease'?{baseBedrock:targetReader,
       neteaseBaseline:{neteaseVersion:targetVersion,baseBedrock:targetReader.ref,deltaLayers:layers}}:{targetReader};
+    if(target==='java'){
+      const to=stage4PackBaseline.client;
+      baseline.targetFormat=to.format;
+      baseline.targetLanguages=to.languages;
+      baseline.convertJava=async(input,version)=>{
+        if(!version||version===compatibleVersion)throw localizedError('stage4.selectSourceVersion');
+        const from=await conversionClient(version);
+        return getConversion().buildConversion(null,version,targetVersion,from,to,input);
+      };
+    }
     stage4PackPlan=await require('./java-bedrock-conversion.cjs').previewJavaBedrockConversion(
       {...identity,target,targetVersion,resourceKeys,draft,overrides},{snapshot:reload.snapshot,...baseline});
     return stage4PackPlan;
@@ -919,7 +954,9 @@ const actions={
   },
   async 'stage4:pack:export'(id,confirmed){
     if(stage4PackPlan?.planId!==id)throw localizedError('stage4.previewRequired');
-    const destination=await stage4Save('stage4.exportPack',`${path.basename(stage4PackPlan.draft.packName)}.mcpack`,['mcpack','zip']);
+    if(!stage4PackPlan.report.payloadCount)throw localizedError('stage4.reason.empty-payload');
+    const extensions=stage4PackPlan.report.target==='java'?['zip']:['mcpack','zip'];
+    const destination=await stage4Save('stage4.exportPack',path.basename(stage4PackPlan.draft.packName)+'.'+extensions[0],extensions);
     if(!destination)return null;
     return require('./java-bedrock-conversion.cjs').exportJavaBedrockConversion({planId:id,destination,confirmed});
   },
@@ -1384,10 +1421,9 @@ const actions={
     if(typeof id!=='string'||(!experimental&&!/^\d+(?:\.\d+){1,3}$/.test(id)))throw localizedError('main.error.chooseOfficial');
     let format,converted;
     if(mode==='convert'){
-      if(current.edition!=='java'||!convertible.includes(current.version)||!convertible.includes(id))throw localizedError('main.error.noConversionRule');
-      const from=readClient(await official.client(current.version),current.version),to=readClient(await official.client(id),id);
-      await unchanged(root,current.version);
-      converted=await getConversion().buildConversion(root,current.version,id,from,to);
+      const {from,to}=await conversionPair(current,id,ref);
+      converted=await getConversion().buildConversion(root,from.gameVersion,id,from,to);
+      ref=to.reader.ref;
     }else{
       if(experimental)format=await official.sourceFormat(ref);
       else ({format}=await resolveCreationVersion(id,{releaseCatalog:official}));
@@ -1425,7 +1461,10 @@ const actions={
   closeProject(){releaseProject();},
   async location(){const value=await choose(t('main.dialog.finalDirectory'),true);if(value)location=value;return location;},
   async source(kind){const value=await choose(t('main.dialog.pickImport'),kind==='folder',[{name:t('main.dialog.packFilter'),extensions:['zip']}]);if(!value)return null;const data=await core.sourceInfo(value,kind);source={path:value,kind};return {path:value,count:data.keys.length,format:data.format,description:typeof data.description==='string'?data.description:JSON.stringify(data.description),referenceVersion:sourceReferenceVersion(value)};},
-  async releases(){const catalog=await official.releases(true);return {...catalog,projectIds:catalog.ids.filter(resourcePackRelease),convertible};},
+  async releases(){
+    const catalog=await official.releases(true),projectIds=catalog.ids.filter(resourcePackRelease);
+    return {...catalog,projectIds,convertible:[...new Set([...projectIds,...convertible])]};
+  },
   async download(id){await official.manage('normal',id);return id;},
   async downloads(){return official.status();},
   async downloadSource(config){
@@ -1504,7 +1543,18 @@ const actions={
   },
   async downloadAction(action,id){if(action==='delete'&&!await confirmBusiness({title:t('main.dialog.deleteCacheAction'),message:t('main.dialog.deleteCache',{version:id}),detail:t('main.dialog.deleteCacheDetail'),confirmLabel:t('main.dialog.deleteCacheAction'),danger:true}))return;await official.manage(action,id);},
   async officialTemplate(){const root=project,{version}=await core.inspect(root);if(version===compatibleVersion)throw localizedError('project.compatibleImport');const file=await official.client(version);await official.prepareTemplateAssets(version).catch(()=>{});return withTextureIdentity(root,version,async()=>{await core.template(root,file);await storeTemplate(root,version,null);return core.inspect(root);});},
-  async convert(target,mode){const root=project,{version,legacy}=await core.inspect(root);if(!convertible.includes(version)||!convertible.includes(target)||version===target)throw localizedError('main.error.noBasicConversion');const file=path.basename(root)+'-'+target+(mode==='overlay'?'-overlay':'')+'.zip';const saved=await dialog.showSaveDialog(window,{title:t('main.dialog.saveConversion'),defaultPath:legacy?file:path.join(root,await core.resolveDir(root,'output'),file),filters:[{name:t('main.dialog.packFilter'),extensions:['zip']}]});if(saved.canceled)return null;const from=readClient(await official.client(version),version),to=readClient(await official.client(target),target);await unchanged(root,version);const result=await getConversion().convert(root,version,target,from,to,saved.filePath,mode);if(!legacy&&mode!=='overlay')await core.log(root,version,t('main.log.saveConversion'),{target,...result});return result;},
+  async convert(target,mode,ref){
+    const root=project,view=await core.inspect(root);
+    if(typeof target!=='string'||!target||/[<>:"/\\|?*\x00-\x1f]/.test(target))throw localizedError('official.error.invalidVersion');
+    const file=path.basename(root)+'-'+target+(mode==='overlay'?'-overlay':'')+'.zip';
+    const saved=await dialog.showSaveDialog(window,{title:t('main.dialog.saveConversion'),
+      defaultPath:view.legacy?file:path.join(root,await core.resolveDir(root,'output'),file),filters:[{name:t('main.dialog.packFilter'),extensions:['zip']}]});
+    if(saved.canceled)return null;
+    const {from,to}=await conversionPair(view,target,ref);
+    const result=await getConversion().convert(root,from.gameVersion,target,from,to,saved.filePath,mode);
+    if(!view.legacy&&mode!=='overlay')await core.log(root,view.version,t('main.log.saveConversion'),{target,...result});
+    return result;
+  },
   async create(input){
     const root=location,importSource=input.importing?source:null;
     if(!root)throw localizedError('main.error.projectFolderRequired');

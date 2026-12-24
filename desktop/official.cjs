@@ -48,7 +48,7 @@ async function resolveCreationVersion(input,{importing=false,releaseCatalog}){
   if(importing)return {version:compatibleVersion,format:undefined};
   throw localizedError('official.error.invalidVersion');
 }
-const convertible = ['1.12.2','1.16.5','1.18.2','1.19.4','1.20.1','1.20.2','1.20.4','1.21.1','1.21.2','1.21.3','1.21.4','1.21.9','1.21.11','26.1.2','26.2','26.3'];
+const convertible=Object.freeze(Object.keys(profiles).reverse());
 function packFields(format) {
   if (Array.isArray(format) && format.length===2 && format.every(value=>Number.isInteger(value)&&value>=0)) return {min_format:format,max_format:format};
   if (Number.isInteger(format)&&format>0) return {pack_format:format};
@@ -535,7 +535,29 @@ function catalog(directory,fetcher,onLanguageChange) {
     const downloaded=await downloadSource(ref);
     return readClient(downloaded.file,ref.gameVersion).format;
   }
-  const api={languages,languageStatus,prepareLanguages,releases,versions,downloadedRefs,downloadSource,cachedArchive,sourceFormat,client:id=>enqueue(id).promise,status,manage,readClientAsset,extractedAssetPath,localClient,languageDescription,templateAssets,prepareTemplateAssets:id=>templateAssetIndex(id,true),
+  async function conversionClient(id,ref){
+    if(ref&&(ref.sourceId!=='mojang-java'||ref.gameVersion!==id||ref.edition!=='java'))throw localizedError('official.error.versionMismatch');
+    if(!ref){
+      let entry=(await localManifest())?.versions.find(item=>item.id===id);
+      if(!entry){
+        await releases(true);
+        entry=manifest.versions.find(item=>item.id===id);
+      }
+      if(!entry)throw localizedError('official.error.notListed');
+      ref=javaRef(entry);
+    }
+    if(ref.channel==='release'&&!resourcePackRelease(id))throw localizedError('official.error.beforeResourcePacks');
+    let reader=await cachedArchive(ref,true).catch(error=>{if(error.code!=='ENOENT')throw error;return null;});
+    if(reader)await prepareLanguages(id,reader);
+    else{
+      const downloaded=await downloadSource(ref);
+      reader=await archiveSource(downloaded.file,{edition:'java',ref:downloaded.ref});
+    }
+    const {format}=readClient(reader.path,id);
+    if(reader.reason||!format)throw localizedError('official.error.unknownFormat');
+    return {gameVersion:id,format,reader,keys:new Set(reader.keys)};
+  }
+  const api={languages,languageStatus,prepareLanguages,releases,versions,downloadedRefs,downloadSource,cachedArchive,sourceFormat,conversionClient,client:id=>enqueue(id).promise,status,manage,readClientAsset,extractedAssetPath,localClient,languageDescription,templateAssets,prepareTemplateAssets:id=>templateAssetIndex(id,true),
     async languageClient(id,spec){
       // The full job can itself be waiting for the English translation currently being refreshed.
       await enqueue(id,'normal',spec).clientReady;

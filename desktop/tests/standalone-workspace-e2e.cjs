@@ -20,8 +20,7 @@ async function openWorkspace(context,fixture,profile,root,skipCloseGuard=true){
   return app;
 }
 
-test('中文资源筛选按模板实际版本加载，保持平铺、后缀与未绘制差集', {timeout:45000},async context=>{
-  const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-language-search-'));
+async function javaCatalogFixture(fixture){
   const profile=path.join(fixture,'profile'),cache=path.join(profile,'official-clients'),root=path.join(fixture,'project');
   await fs.mkdir(cache,{recursive:true});
   const sha=data=>createHash('sha1').update(data).digest('hex');
@@ -47,7 +46,13 @@ test('中文资源筛选按模板实际版本加载，保持平铺、后缀与�
     versions.push({id,type:'release',sha1:sha(descriptor),url:'https://fixture.test/descriptor'});
   }
   await fs.writeFile(path.join(cache,'manifest.json'),JSON.stringify({latest:{release:version},versions}));
-  await core.create({root,name:'Translations',version,format:46});
+  return {root,profile,version,other,versions,log,top,png};
+}
+
+test('中文资源筛选按模板实际版本加载，保持平铺、后缀与未绘制差集', {timeout:45000},async context=>{
+  const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-language-search-'));
+  const {root,profile,version,other,versions,log,top,png}=await javaCatalogFixture(fixture);
+  await core.create({root,name:'Translations',version});
   await core.saveTexture(root,log,png,version);
   const {defaults}=await core.readResourceTabConfig(root,version);
   await core.saveResourceTabs(root,version,[...defaults,{...defaults[2],id:'alternate',officialRef:{
@@ -93,6 +98,170 @@ test('中文资源筛选按模板实际版本加载，保持平铺、后缀与�
   await page.waitForFunction(()=>document.querySelector('.rb-graph-results [role=status]')?.textContent===window.i18n.t('graph.resultCount',{count:3}));
   assert.deepEqual((await page.locator('[data-resource-key]').evaluateAll(rows=>rows.map(row=>row.dataset.resourceKey))).sort(),
     [log,top,'assets/minecraft/blockstates/cherry_log.json'].sort());
+});
+
+test('版本转换实走项目导出、Java 与基岩双向转换、复核筛选和转换报告', {timeout:60000},async context=>{
+  const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-version-conversion-'));
+  const {root,profile,version,other,log,png}=await javaCatalogFixture(fixture);
+  const pack=path.join(fixture,'pack.mcpack'),bedrock=new Zip();
+  const edited=encodePng(1,1,Uint8Array.of(180,70,125,255));
+  bedrock.addFile('manifest.json',Buffer.from('{"format_version":2,"header":{"name":"Bedrock"},"modules":[{"type":"resources"}]}'));
+  bedrock.addFile('textures/blocks/cherry_log.png',edited);
+  bedrock.addFile('textures/blocks/unknown.png',edited);
+  const modelKey='models/blocks/cherry_log.geo.json',modelPath='assets/minecraft/models/block/cherry_log.json';
+  bedrock.addFile(modelKey,Buffer.from(JSON.stringify({format_version:'1.12.0','minecraft:geometry':[{
+    description:{identifier:'geometry.cherry_log',texture_width:16,texture_height:16},
+    bones:[{name:'root',pivot:[0,0,0],cubes:[{origin:[-4,0,-4],size:[8,8,8],uv:{north:{uv:[0,0],uv_size:[8,8]}}}]}]
+  }]})));
+  bedrock.addFile('texts/zh_CN.lang',Buffer.from('tile.cherry_log.name=粉色原木\nunknown.key=待确认'));
+  bedrock.writeZip(pack);
+  await core.create({root,name:'Convert',version});
+  await core.saveTexture(root,log,png,version);
+  const app=await openWorkspace(context,fixture,profile,root),page=await app.firstWindow();
+  page.setDefaultTimeout(8000);
+  const selectFile=async destination=>app.evaluate(({dialog},{pack,destination})=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[pack]});
+    dialog.showSaveDialog=async(_win,options)=>({canceled:false,filePath:destination+options.defaultPath.slice(options.defaultPath.lastIndexOf('.'))});
+  },{pack,destination});
+  const chooseVersion=async(selector,id)=>{
+    await page.locator(selector).click();
+    await page.locator('#release-search').fill(id);
+    await page.locator(`#releases button[value="${id}"]`).click();
+  };
+  await chooseVersion('#convert-target',other);
+  const basic=path.join(fixture,'basic');
+  await selectFile(basic);
+  await page.locator('#convert').click();
+  await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('basic.zip'));
+  const first=new Zip(basic+'.zip');
+  assert.equal(JSON.parse(first.readAsText('pack.mcmeta')).pack.pack_format,46);
+  assert.deepEqual(first.readFile(log),png);
+  assert.equal(JSON.parse(first.readAsText('工作台转换报告.json')).source,version);
+  await page.locator('#mode-tools').click();
+  await page.locator('#open-pack-conversion').click();
+  await page.locator('#pc-pick-source').click();
+  await page.waitForFunction(()=>document.querySelector('#pc-source').textContent==='pack.mcpack');
+  assert.equal(await page.locator('#pc-source-edition').inputValue(),'bedrock');
+  await page.locator('#pc-source-version').fill('1.21.60');
+  await page.locator('#pc-edition').selectOption('java',{force:true});
+  await chooseVersion('#pc-version-picker',version);
+  await page.locator('#pc-baseline').click();
+  await page.waitForFunction(()=>!!document.querySelector('#pc-baseline-label').textContent||!!document.querySelector('#pc-status').textContent);
+  assert.equal(await page.locator('#pc-status').textContent(),'');
+  await page.locator('#pc-plan').click();
+  await page.waitForFunction(()=>!document.querySelector('#pc-result-tools').hidden||!!document.querySelector('#pc-status').textContent);
+  assert.equal(await page.locator('#pc-status').textContent(),'');
+  assert.equal(await page.locator('#pc-export-pack').isDisabled(),true);
+  await page.locator('#pc-only-review').check();
+  await page.locator('#pc-filter').fill('unknown.key');
+  assert.match(await page.locator('#pc-preview').textContent(),/zh_CN\.lang/);
+  assert.doesNotMatch(await page.locator('#pc-preview').textContent(),/cherry_log\.png/);
+  await page.locator('#pc-filter').fill(modelKey);
+  const modelRow=page.locator('#pc-overrides details').filter({hasText:modelKey});
+  const binding=modelRow.locator('label').filter({has:page.locator('[data-i18n="stage4.javaTexture"]')}).locator('input');
+  await modelRow.locator('summary').click();
+  await modelRow.locator('input').first().fill(modelPath);
+  await binding.fill('invalid alias');
+  await binding.blur();
+  await page.locator('#pc-plan').click();
+  await page.locator('#pc-result-tools').waitFor();
+  await modelRow.locator('summary').click();
+  assert.equal(await binding.inputValue(),'invalid alias');
+  await binding.fill('minecraft:block/cherry_log');
+  await binding.blur();
+  await page.locator('#pc-plan').click();
+  await page.locator('#pc-result-tools').waitFor();
+  await page.locator('#pc-accept-review').check();
+  const destination=path.join(fixture,'java');
+  await selectFile(destination);
+  await page.locator('#pc-export-pack').click();
+  await page.waitForFunction(()=>!!document.querySelector('#pc-status').textContent);
+  assert.match(await page.locator('#pc-status').textContent(),/java\.zip/);
+  const output=new Zip(destination+'.zip');
+  assert.deepEqual(output.readFile(log),edited);
+  assert.equal(JSON.parse(output.readAsText(modelPath)).textures.texture0,'minecraft:block/cherry_log');
+  assert.equal(JSON.parse(output.readAsText('assets/minecraft/lang/zh_cn.json'))['block.minecraft.cherry_log'],'粉色原木');
+  assert.deepEqual(JSON.parse(output.readAsText('pack.mcmeta')).pack.min_format,[104,0]);
+  const saved=JSON.parse(await fs.readFile(destination+'.zip.report.json','utf8'));
+  assert.ok(saved.resources.some(row=>!row.emitted&&row.source.resourceKey.endsWith('/unknown.png')));
+  await page.locator('#pc-filter').fill('');
+  const unmapped=page.locator('#pc-overrides details').filter({hasText:'unknown.png'}).first();
+  await unmapped.locator('summary').click();
+  const newPath='assets/minecraft/textures/block/custom.png';
+  await unmapped.locator('input').first().fill(newPath);
+  await unmapped.locator('input').first().blur();
+  await chooseVersion('#pc-version-picker',version);
+  assert.equal(await unmapped.locator('input').first().inputValue(),newPath);
+  const draft=path.join(fixture,'conversion'),resaved=path.join(fixture,'reopened');
+  await selectFile(draft);
+  await page.locator('#pc-save-draft').click();
+  await page.waitForFunction(()=>document.querySelector('#pc-status').textContent.includes('conversion.json'));
+  await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},draft+'.json');
+  await page.locator('#pc-reopen').click();
+  await page.waitForFunction(()=>document.querySelector('#pc-source').textContent==='');
+  await selectFile(resaved);
+  await page.locator('#pc-save-draft').click();
+  await page.waitForFunction(()=>document.querySelector('#pc-status').textContent.includes('reopened.json'));
+  const config=JSON.parse(await fs.readFile(resaved+'.json','utf8'));
+  assert.equal(config.sourceEdition,'bedrock');
+  assert.equal(config.sourceVersion,'1.21.60');
+  assert.equal(config.draft.mappingOverrides['textures/blocks/unknown.png'].path,newPath);
+  await page.locator('#pc-pick-source').click();
+  await page.locator('#pc-scope').fill('textures/blocks/absent.png');
+  await page.locator('#pc-baseline').click();
+  await page.locator('#pc-plan').click();
+  await page.locator('#pc-result-tools').waitFor();
+  assert.ok(await page.locator('#pc-export-pack').isDisabled());
+  assert.ok(await page.locator('#pc-export-report').isEnabled());
+  const emptyReport=path.join(fixture,'missing-source');
+  await selectFile(emptyReport);
+  await page.locator('#pc-export-report').click();
+  await page.waitForFunction(()=>document.querySelector('#pc-status').textContent.includes('missing-source.json'));
+  const empty=JSON.parse(await fs.readFile(emptyReport+'.json','utf8'));
+  assert.equal(empty.payloadCount,0);
+  assert.ok(empty.review.includes('empty-payload'));
+  await page.locator('#pc-scope').fill('');
+  await page.locator('#pc-use-variant').click();
+  assert.ok(await page.locator('#pc-source-edition').isHidden());
+  const exportVariant=async(edition,target,output)=>{
+    await page.locator('#pc-edition').selectOption(edition,{force:true});
+    await page.locator('#pc-version').fill(target);
+    assert.ok(await page.locator('#pc-plan').isDisabled());
+    await page.locator('#pc-baseline').click();
+    await page.waitForFunction(()=>!!document.querySelector('#pc-baseline-label').textContent||!!document.querySelector('#pc-status').textContent);
+    assert.equal(await page.locator('#pc-status').textContent(),'');
+    await page.locator('#pc-plan').click();
+    await page.waitForFunction(()=>!document.querySelector('#pc-result-tools').hidden||!!document.querySelector('#pc-status').textContent);
+    assert.equal(await page.locator('#pc-status').textContent(),'');
+    if(await page.locator('#pc-accept-review').isVisible())await page.locator('#pc-accept-review').check();
+    await selectFile(output);
+    await page.locator('#pc-export-pack').click();
+    await page.waitForFunction(()=>!!document.querySelector('#pc-status').textContent);
+    assert.ok((await page.locator('#pc-status').textContent()).includes(output),await page.locator('#pc-status').textContent());
+  };
+  const forward=path.join(fixture,'bedrock');
+  await exportVariant('bedrock','1.21.60',forward);
+  const mcpack=new Zip(forward+'.mcpack');
+  assert.deepEqual(mcpack.readFile('textures/blocks/cherry_log.png'),png);
+  assert.deepEqual(JSON.parse(mcpack.readAsText('manifest.json')).header.min_engine_version,[1,21,60]);
+  const sameEdition=path.join(fixture,'variant');
+  await exportVariant('java',other,sameEdition);
+  const derived=new Zip(sameEdition+'.zip');
+  assert.deepEqual(derived.readFile(log),png);
+  assert.equal(JSON.parse(derived.readAsText('pack.mcmeta')).pack.pack_format,46);
+  assert.deepEqual(await core.readTexture(root,log),png);
+  await page.locator('#pack-conversion [data-stage4-close]').click();
+  await page.locator('#mode-manage').click();
+  await page.locator('#current-version').click();
+  await page.locator('#release-modes button').last().click();
+  await page.locator('#release-search').fill(other);
+  await page.locator(`#releases button[value="${other}"]`).click();
+  await page.locator('#release-actions button').last().click();
+  await page.waitForFunction(id=>document.querySelector('#current-version').value==='variant:'+id,other);
+  const view=await core.inspect(root);
+  assert.equal(view.version,other);
+  assert.ok(view.versionIds.includes(version));
+  assert.deepEqual(await core.readTexture(root,log),png);
 });
 
 test('基岩项目使用自己的模板和语言，按图集搜索并在翻译页读取原文', {timeout:30000},async context=>{

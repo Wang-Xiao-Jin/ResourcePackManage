@@ -1746,20 +1746,21 @@
       <output id="pc-source"></output>
     </div>
     <fieldset class="stage4-fields">
-      <label><span data-i18n="stage4.edition"></span><select id="pc-edition"><option value="bedrock" data-i18n="stage4.bedrock"></option><option value="netease" data-i18n="stage4.netease"></option></select></label>
+      <label data-file-source><span data-i18n="stage4.sourceEdition"></span><select id="pc-source-edition"><option value="java" data-i18n="model.edition.java"></option><option value="bedrock" data-i18n="stage4.bedrock"></option><option value="netease" data-i18n="stage4.netease"></option></select></label>
+      <label data-file-source><span data-i18n="stage4.sourceVersion"></span><input id="pc-source-version"><button type="button" id="pc-source-version-picker" data-i18n="graph.chooseVersion"></button></label>
+      <label data-file-source><span data-i18n="stage4.sourceRoot"></span><input id="pc-source-root"></label>
+      <label><span data-i18n="stage4.edition"></span><select id="pc-edition"><option value="bedrock" data-i18n="stage4.bedrock"></option><option value="netease" data-i18n="stage4.netease"></option><option value="java" data-i18n="model.edition.java"></option></select></label>
       <label><span data-i18n="stage4.version"></span><input id="pc-version"><button type="button" id="pc-version-picker" data-i18n="graph.chooseVersion"></button></label>
-      <label><span data-i18n="stage4.sourceVersion"></span><input id="pc-source-version"><button type="button" id="pc-source-version-picker" data-i18n="graph.chooseVersion"></button></label>
-      <label><span data-i18n="stage4.sourceRoot"></span><input id="pc-source-root"></label>
       <label><span data-i18n="stage4.scope"></span><input id="pc-scope"></label>
       <label><span data-i18n="stage4.packName"></span><input id="pc-name"></label>
-      <label><span data-i18n="stage4.manifestVersion"></span><input id="pc-manifest-version"></label>
-      <label><span data-i18n="stage4.engineVersion"></span><input id="pc-engine-version"></label>
-      <label><span data-i18n="stage4.headerUuid"></span><input id="pc-header-uuid"></label>
-      <label><span data-i18n="stage4.moduleUuid"></span><input id="pc-module-uuid"></label>
+      <label data-bedrock-target><span data-i18n="stage4.manifestVersion"></span><input id="pc-manifest-version"></label>
+      <label data-bedrock-target><span data-i18n="stage4.engineVersion"></span><input id="pc-engine-version"></label>
+      <label data-bedrock-target><span data-i18n="stage4.headerUuid"></span><input id="pc-header-uuid"></label>
+      <label data-bedrock-target><span data-i18n="stage4.moduleUuid"></span><input id="pc-module-uuid"></label>
     </fieldset>
     <div class="stage4-actions">
       <label id="pc-base-version-field" hidden><span data-i18n="stage4.baseVersion"></span><input id="pc-base-version"><button type="button" id="pc-base-version-picker" data-i18n="graph.chooseVersion"></button></label>
-      <label><span data-i18n="stage4.baselineRoot"></span><input id="pc-baseline-root"></label>
+      <label data-bedrock-target><span data-i18n="stage4.baselineRoot"></span><input id="pc-baseline-root"></label>
       <button id="pc-baseline" type="button" data-i18n="stage4.pickBaseline"></button>
       <output id="pc-baseline-label"></output>
     </div>
@@ -1773,8 +1774,14 @@
       <button id="pc-layer-pick" type="button" data-i18n="stage4.pickLayer"></button>
       <ol id="pc-layer-list"></ol>
     </section>
-    <div id="pc-overrides"></div>
+    <div id="pc-result-tools" class="stage4-actions" hidden>
+      <strong id="pc-result-summary"></strong>
+      <label><input type="checkbox" id="pc-only-review"><span data-i18n="stage4.onlyReview"></span></label>
+      <input type="search" id="pc-filter" data-i18n-placeholder="stage4.filterResults" data-i18n-aria-label="stage4.filterResults">
+    </div>
     <section id="pc-preview" aria-live="polite"></section>
+    <div id="pc-overrides"></div>
+    <button id="pc-more" type="button" data-i18n="resource.browserMore" hidden></button>
     <label id="pc-review-warning" hidden><input id="pc-accept-review" type="checkbox"><span data-i18n="stage4.acceptLoss"></span></label>
   </div>
   <div class="dialog-foot">

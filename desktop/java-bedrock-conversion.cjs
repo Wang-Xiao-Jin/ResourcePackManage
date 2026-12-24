@@ -6,12 +6,16 @@ const core = require('./project.cjs');
 const { localizedError } = require('./locales.cjs');
 const { directorySource, templateArchiveEntries, cleanSourcePath, readFile, importLimit } = require('./resource-sources.cjs');
 const { effectiveNetease } = require('./bedrock-sources.cjs');
+const { bedrockResourceKey } = require('./paths.cjs');
+const { packFields } = require('./official.cjs');
+const { createEditionMappings, convertLanguage, imageIssue, withTargetLanguages } = require('./cross-edition-mappings.cjs');
 const { digestBytes } = require('./source-catalog.cjs');
 const { conversionMarker, mergeProjectMarkers, markerKey } = require('./project-notes.cjs');
 const { resolveVersionFormat, normalizeFormatTuple, overlayDirectory, compareFormat, javaRuleContributions } = require('./version-rules.cjs');
 const { evaluateRuleGraph } = require('./rule-plugins.cjs');
 const { convertModel } = require('./models/model-conversion.cjs');
-const { parseGeoModel, geoBoxFaces } = require('./models/geo-model.cjs');
+const { parseGeoModel, geoBoxFaces, geometryList } = require('./models/geo-model.cjs');
+const { parseArchiveIndex } = require('./models/ir.cjs');
 const { decodePng, encodePng } = require('./tools/codec.cjs');
 
 const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
@@ -22,7 +26,8 @@ const portableJson = value => Buffer.from(JSON.stringify(value, (key, item) =>
 const parse = bytes => JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
 const uuid = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
 const version = value => Array.isArray(value) && value.length === 3 && value.every(part => Number.isSafeInteger(part) && part >= 0);
-const safePath = value => typeof value === 'string' && value.split('/').every(part => /^[a-z\d_.-]+$/.test(part) && part !== '.' && part !== '..');
+const safePath = value => typeof value === 'string' && value.split('/').every(part => /^[a-z\d_.-]+$/i.test(part) &&
+  !part.endsWith('.') && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|\.rpm-projects)(?:\.|$)/i.test(part));
 const identifier = value => typeof value === 'string' && /^[a-z\d_.-]+$/.test(value);
 const plans = new Map();
 const sourceIds = new Map();
@@ -55,19 +60,47 @@ async function projectInputs(root, variants) {
   return Promise.all([...new Set(chosen)].map(async id => {
     if (manifest.schema === 2 ? !Object.hasOwn(manifest.variants, id) : id !== manifest.version) throw localizedError('stage4.invalidSourceVariant');
     const ref = manifest.variants?.[id]?.ref;
-    if (ref?.edition === 'bedrock') throw localizedError('stage4.invalidSourceVariant');
     return {
       ...await core.resources(root, { ...manifest, version: id }, true, true),
+      edition: ref?.edition ?? 'java', distribution: ref?.sources?.[0]?.distribution ?? ref?.edition ?? 'java',
       name: manifest.name, projectId: manifest.projectId ?? localSourceId(await fs.realpath(root)), variantId: id, gameVersion: ref?.targetGameVersion ?? id,
     };
   }));
 }
 
+const bedrockInputKey = key => bedrockResourceKey(key) &&
+  !/(?:^|\/)\.rpm-projects(?:\/|$)|\.rpmtex(?:\.meta\.json|(?:\.[a-f0-9-]{36})?\.tmp)?$/i.test(key);
+
+async function bedrockDirectory(root) {
+  const keys = [];
+  async function collect(directory, prefix) {
+    for await (const entry of await fs.opendir(directory)) {
+      const key = prefix + entry.name;
+      if (!bedrockInputKey(entry.isDirectory() ? key + '/_' : key)) continue;
+      if (entry.isSymbolicLink()) throw localizedError('resource.error.sourcePath');
+      if (entry.isDirectory()) await collect(await cleanSourcePath(path.join(directory, entry.name), true), key + '/');
+      if (entry.isFile()) keys.push(key);
+      if (keys.length > 50_000) throw localizedError('project.error.importSize');
+    }
+  }
+  await collect(root, '');
+  if (!keys.length) throw localizedError('stage4.invalidArchiveRoot');
+  return { keys, name: path.basename(root), read: async key =>
+    readFile(await cleanSourcePath(path.join(root, key), false), importLimit) };
+}
+
 async function standaloneInput(sourcePath, request) {
   const info = await fs.lstat(sourcePath);
-  const actual = await cleanSourcePath(sourcePath, info.isDirectory());
-  const identity = { projectId: request.sourceId ?? localSourceId(actual), variantId: 'java', gameVersion: request.sourceVersion };
+  const location = await cleanSourcePath(sourcePath, info.isDirectory());
+  const selectedRoot = request.sourceRoot?.replace(/\/+$/, '') ?? '';
+  if (selectedRoot) for (const part of selectedRoot.split('/')) core.segment(part);
+  const edition = request.sourceEdition ?? 'java';
+  if (!['java', 'bedrock'].includes(edition)) throw localizedError('stage4.invalidSourceVariant');
+  const identity = { projectId: request.sourceId ?? localSourceId(location), variantId: edition, edition,
+    distribution: request.sourceDistribution ?? edition, gameVersion: request.sourceVersion };
   if (info.isDirectory()) {
+    const actual = selectedRoot ? await cleanSourcePath(path.join(location, selectedRoot), true) : location;
+    if (edition === 'bedrock') return { ...identity, sourceDirectory: location, ...await bedrockDirectory(actual) };
     const readers = new Map();
     const base = await directorySource(actual);
     for (const key of base.keys) readers.set(key, () => base.read(key, importLimit));
@@ -86,18 +119,34 @@ async function standaloneInput(sourcePath, request) {
         for (const key of overlay.keys) readers.set(`${directory}/${key}`, () => overlay.read(key, importLimit));
       }
     }
-    return { ...identity, sourceDirectory: actual, name: base.name, keys: [...readers.keys()], read: key => readers.get(key)?.() };
+    return { ...identity, sourceDirectory: location, name: base.name, keys: [...readers.keys()], read: key => readers.get(key)?.() };
   }
-  const bytes = await readFile(actual, 256 * 1024 * 1024);
+  const bytes = await readFile(location, 256 * 1024 * 1024);
   const entries = templateArchiveEntries(new Zip(bytes));
-  const roots = [...entries.keys()].filter(key => key === 'pack.mcmeta' || key.endsWith('/pack.mcmeta'))
-    .map(key => key.slice(0, -'pack.mcmeta'.length));
-  const prefix = request.sourceRoot != null ? request.sourceRoot.replace(/\/+$/, '') + '/' : roots.includes('') ? '' : roots.length === 1 ? roots[0] : null;
-  const selected = prefix === '/' ? '' : prefix;
-  if (selected === null || !entries.has(`${selected}pack.mcmeta`)) throw localizedError('stage4.invalidArchiveRoot');
-  const keys = [...entries.keys()].filter(key => key.startsWith(selected) && core.isPackKey(key.slice(selected.length)))
+  const metadata = edition === 'bedrock' ? 'manifest.json' : 'pack.mcmeta';
+  let roots = [...entries.keys()].filter(key => key === metadata || key.endsWith('/' + metadata))
+    .map(key => key.slice(0, -metadata.length));
+  if (!roots.length && edition === 'java') {
+    const assetRoots = new Set();
+    for (const key of entries.keys()) {
+      const match = /^((?:[^/]+\/)*)assets\/[^/]+\/.+/.exec(key);
+      if (match) assetRoots.add(match[1]);
+    }
+    roots = [...assetRoots];
+  }
+  const selected = selectedRoot ? selectedRoot + '/' : roots.includes('') ? '' : roots.length === 1 ? roots[0] : null;
+  if (!roots.includes(selected)) throw localizedError('stage4.invalidArchiveRoot');
+  if (edition === 'java' && entries.has(selected + 'version.json')) {
+    const version = parse(entries.get(selected + 'version.json').getData());
+    if (typeof version.id === 'string' && version.id && Number.isInteger(version.world_version)) {
+      if (identity.gameVersion && identity.gameVersion !== version.id) throw localizedError('official.error.versionMismatch');
+      identity.gameVersion = version.id;
+    }
+  }
+  const accept = edition === 'bedrock' ? bedrockInputKey : core.isPackKey;
+  const keys = [...entries.keys()].filter(key => key.startsWith(selected) && accept(key.slice(selected.length)))
     .map(key => key.slice(selected.length));
-  return { ...identity, name: path.basename(actual, path.extname(actual)), keys, read: key => entries.get(selected + key)?.getData() };
+  return { ...identity, name: path.basename(location, path.extname(location)), keys, read: key => entries.get(selected + key)?.getData() };
 }
 
 async function effectiveJava(reader) {
@@ -128,7 +177,7 @@ function draftFor(request, name, engine) {
     manifestVersion: value.manifestVersion ?? [1, 0, 0],
     headerUuid: value.headerUuid ?? randomUUID(),
     moduleUuid: value.moduleUuid ?? randomUUID(),
-    minEngineVersion: value.minEngineVersion ?? engine,
+    minEngineVersion: request.target === 'java' ? [] : value.minEngineVersion ?? engine,
     mappings: {},
     mappingOverrides: structuredClone(previous.mappingOverrides ?? {}),
   };
@@ -137,7 +186,7 @@ function draftFor(request, name, engine) {
     Object.defineProperty(draft.mappingOverrides, key, { value: { ...prior, ...override }, enumerable: true, writable: true, configurable: true });
   }
   if (typeof draft.packName !== 'string' || !draft.packName.trim() || !version(draft.manifestVersion) ||
-      !version(draft.minEngineVersion) || !uuid(draft.headerUuid) || !uuid(draft.moduleUuid) ||
+      request.target !== 'java' && !version(draft.minEngineVersion) || !uuid(draft.headerUuid) || !uuid(draft.moduleUuid) ||
       draft.headerUuid.toLowerCase() === draft.moduleUuid.toLowerCase()) {
     throw localizedError('stage4.invalidManifest');
   }
@@ -151,7 +200,8 @@ function mappingFor(key, override) {
   const [, namespace, category, relative, extension] = match;
   const normalized = relative.replace(/^blocks?\//, 'blocks/').replace(/^items?\//, 'items/');
   const prefix = namespace === 'minecraft' ? '' : `${namespace}/`;
-  const alias = `${namespace}_${normalized.replaceAll('/', '_')}`;
+  const aliasPath = typeof override.path === 'string' ? override.path.replace(/^textures\//, '').replace(/\.png$/, '') : normalized;
+  const alias = `${namespace}_${aliasPath.replaceAll('/', '_')}`;
   return category === 'textures' && extension === 'png' ? {
     path: `textures/${prefix}${normalized}.png`, textureAlias: alias, ...override, kind: 'texture',
   } : category === 'models' && extension === 'json' ? {
@@ -163,7 +213,8 @@ function matchRules(snapshot, input) {
   const history = snapshot.history.filter(entry => [entry.resourceKey, entry.before, entry.after].includes(input.key) &&
     (input.sourceVersion === entry.from || input.sourceVersion === entry.to));
   const rules = history.map(entry => ({ id: entry.id, pluginId: entry.pluginId, evidence: entry.evidence }));
-  const scope = { ...input, resourceKey: input.key, edition: 'bedrock', distribution: input.target, targetGameVersion: input.targetVersion };
+  const scope = { ...input, resourceKey: input.key, edition: input.target === 'java' ? 'java' : 'bedrock',
+    distribution: input.target, targetGameVersion: input.targetVersion };
   const mapping = {};
   const markers = [], diagnostics = [];
   let decision;
@@ -222,6 +273,107 @@ function manifestFor(draft) {
   };
 }
 
+async function convertBedrockModel(bytes, mapping, targetKeys) {
+  const binding = javaLocation(mapping.textureAlias, 'textures', 'png');
+  if (!targetKeys.has(binding)) return { status: 'manual', reasons: ['javaTextureBinding'] };
+  try {
+    const input = parseArchiveIndex(bytes);
+    const ids = geometryList(input).map(geometry => geometry.id);
+    if (!ids.length) return { status: 'unsupported', reasons: ['sourceFormat'] };
+    if (ids.length > 1 && !mapping.geometryId || mapping.geometryId && ids.filter(id => id === mapping.geometryId).length !== 1)
+      return { status: 'manual', reasons: ['geometrySelection'], candidates: ids };
+    const result = await convertModel({ input, sourceFormat: 'bedrock', targetFormat: 'java',
+      geometryId: mapping.geometryId, textures: { layer0: mapping.textureAlias } });
+    const reasons = result.diagnostics.map(item => item.code);
+    if (reasons.some(reason => ['javaTextureBinding', 'mesh', 'animation', 'nonCubeElements', 'dynamicMaterial'].includes(reason)))
+      return { status: 'manual', reasons };
+    const [output] = result.outputs;
+    return { status: result.status, reasons, bytes: output && json(output.model) };
+  } catch { return { status: 'manual', reasons: ['sourceFormat'] }; }
+}
+
+function sourceReference(reader, key, bytes) {
+  return { projectId: reader.projectId, variantId: reader.variantId, sourceId: 'pack', sourceRevision: digestBytes(bytes),
+    resourceKey: key, edition: reader.edition, distribution: reader.distribution, gameVersion: reader.gameVersion };
+}
+
+function validMapping(mapping, java, reader) {
+  if (!safePath(mapping.path)) return false;
+  if (mapping.kind === 'language') return java ? /^assets\/minecraft\/lang\/[\w-]+\.(?:lang|json)$/.test(mapping.path)
+    : /^texts\/[\w-]+\.lang$/.test(mapping.path);
+  if (mapping.kind === 'icon') return mapping.path === (java ? 'pack.png' : 'pack_icon.png');
+  if (mapping.kind === 'model' && java) return /^assets\/[a-z\d_.-]+\/models\/(?:block|item)\/[a-z\d_./-]+\.json$/.test(mapping.path) &&
+    typeof mapping.textureAlias === 'string' && /^(?:[a-z\d_.-]+:)?[a-z\d_./-]+$/.test(mapping.textureAlias);
+  if (mapping.kind === 'model') return /^models\/.+\.geo\.json$/.test(mapping.path) &&
+    identifier(mapping.geometryId) && mapping.geometryId.startsWith('geometry.');
+  if (mapping.kind !== 'texture') return false;
+  return java ? /^assets\/[a-z\d_.-]+\/textures\/[a-z\d_./-]+\.png$/.test(mapping.path) :
+    /^textures\/.+\.png$/.test(mapping.path) && (reader.edition === 'bedrock' || identifier(mapping.textureAlias));
+}
+
+function convertMetadata(key, bytes, manifest, draft) {
+  const output = structuredClone(manifest);
+  let review;
+  try {
+    const data = parse(bytes);
+    const description = (key === 'pack.mcmeta' ? data.pack : data.header)?.description;
+    if (typeof description === 'string') (output.pack ?? output.header).description = description;
+    review = typeof description !== 'string' || (key === 'pack.mcmeta' ?
+      Object.keys(data).some(name => name !== 'pack') ||
+        Object.keys(data.pack).some(name => !['description', 'pack_format', 'supported_formats', 'min_format', 'max_format'].includes(name)) :
+      data.format_version !== 2 || data.modules?.length !== 1 || data.modules[0].type !== 'resources' ||
+        Object.keys(data).some(name => !['format_version', 'header', 'modules'].includes(name)) ||
+        Object.keys(data.header).some(name => !['name', 'description', 'uuid', 'version', 'min_engine_version'].includes(name)) ||
+        data.header.name !== draft.packName || data.header.uuid === draft.headerUuid || data.modules[0].uuid === draft.moduleUuid);
+  } catch { review = true; }
+  return { output: json(output), review };
+}
+
+async function javaVariant(reader, selected, convert, state) {
+  if (!convert) throw localizedError('conversion.error.unsupportedPair');
+  const { sourceFiles, targetFiles, targetKeys, targetReader, report, claim, multiple } = state;
+  const keys = new Set(reader.keys.filter(key => !selected || selected.has(key) || key === 'pack.mcmeta'));
+  const input = { keys: [...keys], read: key => keys.has(key) ? reader.read(key) : null };
+  const { zip, report: result } = await convert(input, reader.gameVersion);
+  (report.java ??= []).push({ variantId: reader.variantId, ...result });
+  const outputs = templateArchiveEntries(zip);
+  const renamed = new Map(result.changed.filter(([key, to]) => key !== 'pack.mcmeta' && outputs.has(to)));
+  const issues = new Map();
+  for (const [key, reason, detail] of result.review) {
+    if (!issues.has(key)) issues.set(key, { reasons: [], languageIssues: [] });
+    const entry = issues.get(key);
+    entry.reasons.push(reason);
+    if (Array.isArray(detail)) {
+      for (const item of detail) entry.languageIssues.push({
+        key: item.key, reason: item.reason ?? reason, candidates: item.candidate ? [item.candidate] : [],
+      });
+    }
+    if (!keys.has(key)) report.review.push(reason);
+  }
+  const claimed = new Set();
+  for (const key of keys) {
+    const bytes = await reader.read(key);
+    const source = sourceReference(reader, key, bytes);
+    sourceFiles.set(JSON.stringify([reader.variantId, key]), { bytes, ref: source });
+    const path = renamed.get(key) ?? key;
+    const output = outputs.get(path)?.getData();
+    const { reasons = [], languageIssues } = issues.get(key) ?? {};
+    if (!output) reasons.push('missing-mapping');
+    const row = { source, target: path, status: reasons.length ? 'manual' : 'direct', reasons, rules: [], difference: null };
+    row.key = multiple ? JSON.stringify([reader.variantId, key]) : key;
+    if (languageIssues?.length) row.languageIssues = languageIssues;
+    report.resources.push(row);
+    if (!output) continue;
+    if (!core.isPackKey(path)) throw localizedError('stage4.invalidArchiveRoot');
+    claimed.add(path);
+    const baseline = targetKeys.has(path) ? await targetReader.read(path) : null;
+    if (baseline) targetFiles.set(path, baseline);
+    row.difference = baseline ? output.equals(baseline) ? 'unchanged' : 'changed' : 'added';
+    claim({ row, key, output, baseline });
+  }
+  for (const path of outputs.keys()) if (!claimed.has(path)) throw localizedError('stage4.resourceUnreadable', { key: path });
+}
+
 function modelFaces(ir, pixels, modelKey) {
   return ir.cubes.flatMap(cube => {
     const mappings = cube.uv.kind === 'box' ? geoBoxFaces(cube) : cube.uv.faces;
@@ -252,8 +404,9 @@ async function applyModelUv({ pathClaims, models, targetReader, targetKeys, targ
   for (const group of pathClaims.values()) {
     for (const candidate of group) {
       const { row } = candidate;
-      if (row.mapping.kind !== 'texture' || !candidate.baseline) continue;
+      if (row.mapping?.kind !== 'texture' || !candidate.baseline || row.source.edition !== 'java') continue;
       const modelsForTexture = byTexture.get(JSON.stringify([row.source.variantId, candidate.key])) ?? [];
+      if (!candidate.checkUv && !modelsForTexture.length) continue;
       const targetRef = { projectId: draft.id, variantId: targetVersion,
         sourceRevision: digestBytes(candidate.baseline), resourceKey: row.target };
       let sourcePixels, targetTemplate, unreadable;
@@ -340,73 +493,153 @@ async function writeNew(destination, bytes) {
 
 async function previewJavaBedrockConversion(request, dependencies = {}) {
   const { sourcePath, root, target, targetVersion, resourceKeys } = request;
-  if (!['bedrock', 'netease'].includes(target) || typeof targetVersion !== 'string' || !targetVersion.trim())
+  if (!['java', 'bedrock', 'netease'].includes(target) || typeof targetVersion !== 'string' || !targetVersion.trim())
     throw localizedError('stage4.selectTarget');
+  const java = target === 'java';
   const snapshot = structuredClone(dependencies.snapshot ?? { id: 'builtin', ...javaRuleContributions() });
   const targetSource = target === 'netease' && dependencies.neteaseBaseline
     ? effectiveNetease(dependencies.neteaseBaseline, dependencies.baseBedrock) : dependencies.targetReader;
-  const targetReader = targetSource && lockReader(targetSource);
+  if (targetSource?.ref?.edition && targetSource.ref.edition !== (java ? 'java' : 'bedrock') ||
+      target !== 'netease' && targetSource?.ref?.gameVersion && targetSource.ref.gameVersion !== targetVersion ||
+      target === 'netease' && dependencies.neteaseBaseline && dependencies.neteaseBaseline.neteaseVersion !== targetVersion)
+    throw localizedError('stage4.invalidBaseline');
+  const targetFormat = java ? dependencies.targetFormat ?? targetSource?.format ?? resolveVersionFormat(targetVersion) : null;
+  if (java && !(normalizeFormatTuple(targetFormat)?.[0] > 0)) throw localizedError('official.error.unknownFormat');
+  const targetReader = targetSource && lockReader(java && dependencies.targetLanguages ?
+    withTargetLanguages(targetSource, targetFormat, dependencies.targetLanguages) : targetSource);
   const engineRelease = target === 'netease' ? dependencies.neteaseBaseline?.baseBedrock?.gameVersion ??
     dependencies.baseBedrock?.ref?.gameVersion ?? targetReader?.ref?.gameVersion : targetVersion;
-  const engine = dependencies.engineVersion ?? (/^\d+\.\d+(?:\.\d+){0,2}$/.test(engineRelease)
-    ? [...engineRelease.split('.').map(Number), 0].slice(0, 3) : []);
+  const release = /^v?(\d+\.\d+(?:\.\d+){0,2})(?:[- ](?:preview|beta)[\w. -]*)?$/i.exec(engineRelease);
+  const engine = dependencies.engineVersion ?? (release ? [...release[1].split('.').map(Number), 0].slice(0, 3) : []);
   const sources = dependencies.inputs ?? (sourcePath ? [await standaloneInput(sourcePath, request)] : await projectInputs(root, request.variants));
-  const inputs = sources.map(lockReader);
-  const draft = draftFor(request, inputs[0].name, target === 'netease' && !engine.length ? [1, 12, 0] : engine);
+  if (!sources.length) throw localizedError('stage4.selectSource');
+  const inputs = sources.map(source => {
+    const edition = source.edition ?? source.ref?.edition ?? request.sourceEdition ?? 'java';
+    if (!['java', 'bedrock'].includes(edition)) throw localizedError('stage4.invalidSourceVariant');
+    return lockReader({ ...source, edition, variantId: source.variantId ?? edition,
+      distribution: source.distribution ?? source.ref?.distribution ?? request.sourceDistribution ?? edition,
+      gameVersion: source.gameVersion ?? source.ref?.gameVersion ?? request.sourceVersion });
+  });
+  const draft = draftFor(request, inputs[0].name, engine);
+  if (resourceKeys && (!Array.isArray(resourceKeys) || !resourceKeys.length ||
+      resourceKeys.some(key => typeof key !== 'string' || !key || absoluteLocation(key)))) throw localizedError('stage4.selectSource');
   const selection = resourceKeys ? new Set(resourceKeys) : null;
-  const files = new Map([['manifest.json', json(manifestFor(draft))]]);
+  const remaining = new Set(resourceKeys);
+  const metadata = java ? 'pack.mcmeta' : 'manifest.json';
+  const manifest = java ? { pack: { ...packFields(targetFormat), description: draft.packName } } : manifestFor(draft);
+  const files = new Map();
   const sourceFiles = new Map(), targetFiles = new Map(), ruleDiagnostics = new Map();
   const targetKeys = new Set(targetReader?.keys ?? []);
-  const report = { target, targetVersion, snapshotId: snapshot.id, targetCoverage: targetReader?.reason ?? null, resources: [], conflicts: [], review: [] };
-  if (target === 'netease' && !engine.length && !request.draft?.minEngineVersion && !request.overrides?.minEngineVersion)
+  const report = { target, targetVersion, targetFormat, snapshotId: snapshot.id, targetCoverage: targetReader?.reason ?? null, resources: [], conflicts: [], review: [] };
+  if (target === 'netease' && !engine.length)
     report.review.push('netease-engine-version-unverified');
   const markers = [];
   const models = [];
   const ruleRevision = digestBytes(json([snapshot.history, snapshot.conversion.map(({ layout, ...graph }) => graph)]));
   report.ruleRevision = ruleRevision;
+  const targetScope = { edition: java ? 'java' : 'bedrock', distribution: target, targetGameVersion: targetVersion };
+  snapshot.conversion = snapshot.conversion.filter(graph => Object.entries(targetScope).every(([key, value]) =>
+    graph.scope?.[key] === undefined || graph.scope[key] === value));
   const pathClaims = new Map();
-  const aliasClaims = new Map();
+  const aliasClaims = { item: new Map(), terrain: new Map() };
   const geometryClaims = new Map();
+  const multiple = inputs.length > 1;
   const flag = (row, status, reason) => {
     row.status = status;
     if (!row.reasons.includes(reason)) row.reasons.push(reason);
   };
+  const claim = (candidate, extra = []) => {
+    for (const [index, value] of [[pathClaims, candidate.row.target.toLowerCase()], ...extra]) {
+      const group = index.get(value) ?? [];
+      group.push(candidate);
+      index.set(value, group);
+    }
+  };
   for (const reader of inputs) {
-    const effective = await effectiveJava(reader);
+    if (java && reader.edition === 'java') {
+      for (const key of reader.keys) remaining.delete(key);
+      await javaVariant(reader, selection, dependencies.convertJava, { sourceFiles, targetFiles, targetKeys, targetReader, report, claim, multiple });
+      continue;
+    }
+    const fromJava = reader.edition === 'java';
+    const effective = fromJava ? await effectiveJava(reader) : new Map(reader.keys.map(key => [key, key]));
+    const mappings = createEditionMappings(reader, new Set(effective.keys()), target, targetKeys, targetReader, targetFormat);
+    const relatedModels = fromJava && targetReader && resourceKeys?.some(key => /\/textures\/.+\.png$/.test(key));
     for (const [key, physicalKey] of effective) {
-      const selected = !selection || selection.has(key);
-      if (!selected && (!targetReader || !/^assets\/[^/]+\/models\/.+\.json$/.test(key))) continue;
+      const selected = !selection || selection.has(key) || selection.has(physicalKey);
+      remaining.delete(key);
+      remaining.delete(physicalKey);
+      if (!selected && (!relatedModels || !/^assets\/[^/]+\/models\/.+\.json$/.test(key))) continue;
       const bytes = await reader.read(physicalKey, importLimit);
       if (!Buffer.isBuffer(bytes) || bytes.length > importLimit) throw localizedError('stage4.resourceUnreadable', { key: physicalKey });
-      const sourceRef = { projectId: reader.projectId, variantId: reader.variantId, sourceId: 'pack',
-        sourceRevision: digestBytes(bytes), resourceKey: physicalKey };
-      if (selected) sourceFiles.set(JSON.stringify([reader.variantId, physicalKey]), { bytes, ref: sourceRef });
-      const override = Object.hasOwn(draft.mappingOverrides, key) ? draft.mappingOverrides[key] : undefined;
-      const outcome = (dependencies.matchRules ?? matchRules)(snapshot, { key, sourceVersion: reader.gameVersion, target, targetVersion });
+      const sourceRef = sourceReference(reader, physicalKey, bytes);
+      const scopedKey = JSON.stringify([reader.variantId, physicalKey]);
+      const mappingKey = multiple ? scopedKey : key;
+      if (selected) sourceFiles.set(scopedKey, { bytes, ref: sourceRef });
+      const common = Object.hasOwn(draft.mappingOverrides, key) ? draft.mappingOverrides[key] : undefined;
+      const override = draft.mappingOverrides[scopedKey];
+      const outcome = (dependencies.matchRules ?? matchRules)(snapshot, { key, sourceVersion: reader.gameVersion,
+        sourceEdition: reader.edition, sourceDistribution: reader.distribution, target, targetVersion });
       for (const diagnostic of outcome?.diagnostics ?? []) ruleDiagnostics.set(JSON.stringify(diagnostic), diagnostic);
-      const mapping = mappingFor(key, { ...outcome?.mapping, ...override });
-      const row = { source: sourceRef, target: mapping?.path ?? null, status: 'direct', reasons: [], rules: outcome?.rules ?? [], difference: null };
+      const explicit = { ...outcome?.mapping, ...common, ...override };
+      const { mapping, issue, candidates, tile, aliasChanges, atlas } = await mappings.resolve(key, fromJava ? mappingFor(key, explicit) : null, explicit);
+      const row = { source: sourceRef, key: mappingKey, target: mapping?.path ?? null, status: 'direct', reasons: [], rules: outcome?.rules ?? [], difference: null };
       if (selected) report.resources.push(row);
+      if (candidates?.length > 1) row.candidates = candidates;
+      if (targetReader?.reason && mapping?.kind !== 'icon') {
+        flag(row, 'manual', target === 'netease' ? 'netease-baseline-unavailable' : 'missing-mapping');
+        continue;
+      }
+      if (issue) {
+        row.candidates = candidates;
+        row.mapping = mapping;
+        if (!explicit.path && ['ambiguous-mapping', 'missing-mapping'].includes(issue)) row.target = null;
+        flag(row, 'manual', issue);
+        continue;
+      }
       if (!mapping) {
-        if (key === 'pack.mcmeta') {
-          row.target = 'manifest.json';
+        if (key === (fromJava ? 'pack.mcmeta' : 'manifest.json')) {
+          const { output, review } = convertMetadata(key, bytes, manifest, draft);
+          row.target = metadata;
           row.difference = 'changed';
+          if (review) flag(row, 'approximate', 'pack-metadata-review');
+          claim({ row, output, key });
+        } else if (!fromJava && !java && targetKeys.has(key) && safePath(key) &&
+            !['textures/item_texture.json', 'textures/terrain_texture.json', 'texts/languages.json'].includes(key) &&
+            /\.(?:json|material|tga|jpg|jpeg|ogg|wav)$/i.test(key)) {
+          row.target = key;
+          const baseline = await targetReader.read(key);
+          if (baseline) targetFiles.set(key, baseline);
+          if (baseline?.equals(bytes)) {
+            row.difference = 'unchanged';
+            claim({ row, output: bytes, key });
+          } else flag(row, 'manual', 'rule-review');
+        } else if (/^textures\/.+\.json$|\.png\.mcmeta$/.test(key)) {
+          flag(row, 'manual', 'texture-metadata-review');
+        } else if (/^texts\/.+\.json$/.test(key)) {
+          flag(row, 'manual', 'language-review');
         } else {
           flag(row, /\/(?:blockstates|items)\//.test(key) ? 'manual' : 'unsupported', 'unsupported-resource');
         }
         continue;
       }
-      if (!safePath(mapping.path) || !/^(?:textures\/.+\.png|models\/.+\.geo\.json|pack_icon\.png)$/.test(mapping.path) ||
-          mapping.kind === 'texture' && (!mapping.path.startsWith('textures/') || !identifier(mapping.textureAlias)) ||
-          mapping.kind === 'model' && (!mapping.path.startsWith('models/') || !identifier(mapping.geometryId) || !mapping.geometryId.startsWith('geometry.')) ||
-          mapping.kind === 'icon' && mapping.path !== 'pack_icon.png') {
+      row.mapping = mapping;
+      if (!validMapping(mapping, java, reader)) {
         flag(row, 'manual', 'invalid-mapping');
         continue;
       }
-      Object.defineProperty(draft.mappings, key, { value: { ...mapping }, enumerable: true, writable: true, configurable: true });
-      row.mapping = mapping;
+      Object.defineProperty(draft.mappings, mappingKey, { value: { ...mapping }, enumerable: true, writable: true, configurable: true });
+      if (aliasChanges) {
+        row.aliasChanges = aliasChanges;
+        flag(row, 'approximate', 'texture-alias-rebind');
+      }
       const baseline = targetKeys.has(mapping.path) ? await targetReader.read(mapping.path, importLimit) : null;
       if (baseline) targetFiles.set(mapping.path, baseline);
+      if (targetKeys.has(mapping.path) && !baseline) {
+        flag(row, 'manual', 'missing-mapping');
+        continue;
+      }
+      if (!baseline && mapping.kind === 'texture') flag(row, 'approximate', 'missing-mapping');
       if (selected) for (const item of outcome?.markers ?? []) {
         const region = item?.region ?? item?.targetRef?.uvRect;
         const marker = conversionMarker({
@@ -427,22 +660,42 @@ async function previewJavaBedrockConversion(request, dependencies = {}) {
       }
       let output = bytes;
       let modelIr;
+      if (mapping.kind === 'language') {
+        const converted = convertLanguage(key, bytes, mapping.path, baseline);
+        row.languageIssues = converted.issues ?? [];
+        if (converted.issue) {
+          flag(row, 'manual', converted.issue);
+          continue;
+        }
+        if (row.languageIssues.length) flag(row, 'approximate', 'language-review');
+        output = converted.output;
+      }
+      const checkUv = fromJava && mapping.kind === 'texture' && !tile;
+      if (mapping.kind === 'icon' || mapping.kind === 'texture' && (!checkUv || !baseline)) {
+        const problem = imageIssue(bytes, mapping.kind === 'icon' ? null : baseline, tile);
+        if (problem) {
+          flag(row, 'manual', problem);
+          continue;
+        }
+      }
       if (mapping.kind === 'model') {
         const readAsset = (id, category, extension) => {
           const asset = effective.get(javaLocation(id, category, extension));
           return asset ? reader.read(asset, importLimit) : null;
         };
-        const result = await (dependencies.convertModel ?? convertJavaModel)({ bytes, key, mapping, target, targetVersion: draft.minEngineVersion.join('.'),
+        const result = java ? await convertBedrockModel(bytes, mapping, targetKeys) :
+          await (dependencies.convertModel ?? convertJavaModel)({ bytes, key, mapping, target, targetVersion: draft.minEngineVersion.join('.'),
           readModel: id => readAsset(id, 'models', 'json'), readTexture: id => readAsset(id, 'textures', 'png') });
         if (row.status === 'direct' || result.status !== 'direct') row.status = result.status ?? 'approximate';
-        row.reasons.push(...(result.reasons ?? []), 'behavior-pack-binding');
+        row.reasons.push(...(result.reasons ?? []));
+        if (result.candidates) row.candidates = result.candidates;
+        if (fromJava) flag(row, row.status === 'direct' ? 'approximate' : row.status, 'behavior-pack-binding');
         markers.push(...(result.markers ?? []));
         if (!result.bytes || row.status === 'manual' || row.status === 'unsupported') continue;
         output = result.bytes;
         modelIr = result.ir;
       }
-      if (mapping.kind === 'texture' && effective.has(`${key}.mcmeta`)) flag(row, 'approximate', 'java-texture-animation');
-      const uv = await dependencies.resolveUv?.({ key, mapping, sourceRef, bytes, targetReader, snapshot });
+      const uv = mapping.kind === 'texture' && await dependencies.resolveUv?.({ key, mapping, sourceRef, bytes, targetReader, snapshot });
       if (uv) {
         const targetRef = { projectId: draft.id, variantId: targetVersion, sourceRevision: digestBytes(baseline ?? bytes), resourceKey: mapping.path };
         const migration = migrateUv({ ...uv, sourceRef, targetRef, ruleRevision });
@@ -452,24 +705,32 @@ async function previewJavaBedrockConversion(request, dependencies = {}) {
         if (!output) continue;
       }
       row.difference = baseline ? Buffer.from(output).equals(baseline) ? 'unchanged' : 'changed' : 'added';
-      const claims = [[pathClaims, mapping.path, 'path-collision']];
-      if (mapping.kind === 'texture') claims.push([aliasClaims, mapping.textureAlias, 'texture-alias-collision']);
-      if (mapping.kind === 'model') claims.push([geometryClaims, mapping.geometryId, 'geometry-id-collision']);
-      const candidate = { row, output: Buffer.from(output), baseline, key };
+      const claims = [];
+      if (atlas) claims.push([aliasClaims[atlas], mapping.textureAlias]);
+      if (fromJava && mapping.kind === 'model') claims.push([geometryClaims, mapping.geometryId]);
+      const candidate = { row, output: Buffer.from(output), baseline, key, checkUv, atlas };
       if (modelIr) models.push({ row, ir: modelIr, candidate });
       if (!selected) continue;
-      for (const [index, value, reason] of claims) {
-        const group = index.get(value) ?? [];
-        group.push(candidate);
-        index.set(value, group);
-        if (group.length === 2) report.conflicts.push({ value, reason, entries: group });
-      }
+      claim(candidate, claims);
     }
   }
+  for (const key of remaining) report.resources.push({ source: { resourceKey: key, variantId: inputs[0].variantId,
+    edition: inputs[0].edition, distribution: inputs[0].distribution, gameVersion: inputs[0].gameVersion },
+    target: null, status: 'manual', reasons: ['missing-source-resource'], rules: [], difference: null });
   if (targetReader && !dependencies.resolveUv) {
     await applyModelUv({ pathClaims, models, targetReader, targetKeys, targetFiles, draft, targetVersion, ruleRevision, flag, markers });
   }
-  const generated = new Set(['textures/item_texture.json', 'textures/terrain_texture.json']);
+  for (const [index, reason] of [[pathClaims, 'path-collision'], [aliasClaims.item, 'texture-alias-collision'],
+    [aliasClaims.terrain, 'texture-alias-collision'], [geometryClaims, 'geometry-id-collision']]) {
+    for (const [value, group] of index) {
+      if (group.length === 1) continue;
+      const entries = group.filter(item => !item.skip);
+      const [first] = entries;
+      if (entries.some(item => item.row.target !== first.row.target || index === pathClaims && !item.output.equals(first.output)))
+        report.conflicts.push({ value, reason, entries });
+    }
+  }
+  const generated = new Set([metadata, 'textures/item_texture.json', 'textures/terrain_texture.json', 'texts/languages.json']);
   for (const [file, entries] of pathClaims) {
     let prefix = path.posix.dirname(file);
     while (prefix !== '.') {
@@ -485,20 +746,29 @@ async function previewJavaBedrockConversion(request, dependencies = {}) {
     delete conflict.entries;
   }
   const atlases = { terrain: Object.create(null), item: Object.create(null) };
+  const locales = [];
   const excluded = new Set(report.conflicts.flatMap(conflict => conflict.sources));
+  for (const row of report.resources) row.emitted = false;
   for (const group of pathClaims.values()) {
-    const { row, output, skip } = group[0];
-    if (skip || excluded.has(row.source)) continue;
-    files.set(row.target, Buffer.from(output));
-    if (row.mapping.kind === 'texture' && /(?:^|\/)(?:block|item)s?\//.test(row.source.resourceKey)) {
-      const atlas = /\/items?\//.test(row.source.resourceKey) ? atlases.item : atlases.terrain;
-      atlas[row.mapping.textureAlias] = { textures: row.target.slice(0, -4) };
+    for (const { row, output, skip, atlas } of group) {
+      if (skip || excluded.has(row.source)) continue;
+      if (!files.has(row.target)) {
+        files.set(row.target, Buffer.from(output));
+        if (!java && row.mapping?.kind === 'language') locales.push(row.target.slice(6, -5));
+      }
+      row.emitted = true;
+      if (atlas) atlases[atlas][row.mapping.textureAlias] = { textures: row.target.slice(0, -4) };
     }
   }
+  if (!files.has(metadata)) files.set(metadata, json(manifest));
+  if (locales.length) files.set('texts/languages.json', json(locales));
   for (const [kind, texture_data] of Object.entries(atlases)) if (Object.keys(texture_data).length) {
     files.set(`textures/${kind}_texture.json`, json({ resource_pack_name: draft.packName, texture_name: kind === 'item' ? 'atlas.items' : 'atlas.terrain', texture_data }));
   }
   if (target === 'netease' && (!targetReader || targetReader.reason)) report.review.push('netease-baseline-unavailable');
+  report.files = [...files.keys()].sort();
+  report.payloadCount = report.files.filter(file => !generated.has(file)).length;
+  if (!report.payloadCount) report.review.push('empty-payload');
   report.ruleDiagnostics = [...ruleDiagnostics.values()];
   if (report.ruleDiagnostics.length) report.review.push('rule-diagnostics');
   const revisions = {
@@ -522,18 +792,22 @@ async function previewJavaBedrockConversion(request, dependencies = {}) {
 }
 
 function resolveJavaBedrockPreviewResource({ draftId, resourceKey, side, variantId, sourceRevision }) {
-  const plan = [...plans.values()].reverse().find(entry => entry.draft.id === draftId &&
-    (sourceRevision === undefined || entry.report.targetVersion === variantId &&
-      (side ? entry.revisions[side]?.get(resourceKey) === sourceRevision :
-        [entry.revisions.target, entry.revisions.output].some(index => index.get(resourceKey) === sourceRevision))));
-  if (!plan) return null;
+  const drafts = [...plans.values()].reverse().filter(entry => entry.draft.id === draftId);
   if (side === 'source') {
-    const choices = [...plan.sourceFiles.values()].filter(({ ref }) =>
-      ref.resourceKey === resourceKey && (variantId === undefined || variantId === ref.variantId));
-    if (choices.length !== 1) return null;
-    const [{ bytes, ref }] = choices;
-    return { resourceKey, side, ref: { ...ref }, bytes: Uint8Array.from(bytes) };
+    for (const plan of drafts) {
+      const choices = [...plan.sourceFiles.values()].filter(({ ref }) => ref.resourceKey === resourceKey &&
+        (variantId === undefined || variantId === ref.variantId) && (sourceRevision === undefined || sourceRevision === ref.sourceRevision));
+      if (!choices.length && sourceRevision !== undefined) continue;
+      if (choices.length !== 1) return null;
+      const [{ bytes, ref }] = choices;
+      return { resourceKey, side, ref: { ...ref }, bytes: Uint8Array.from(bytes) };
+    }
+    return null;
   }
+  const plan = drafts.find(entry => sourceRevision === undefined || entry.report.targetVersion === variantId &&
+    (side ? entry.revisions[side]?.get(resourceKey) === sourceRevision :
+      [entry.revisions.target, entry.revisions.output].some(index => index.get(resourceKey) === sourceRevision)));
+  if (!plan) return null;
   const origin = side ?? (sourceRevision !== undefined && plan.revisions.target.get(resourceKey) === sourceRevision
     ? 'target' : plan.files.has(resourceKey) ? 'output' : 'target');
   const bytes = origin === 'output' ? plan.files.get(resourceKey) : origin === 'target' ? plan.targetFiles.get(resourceKey) : null;
@@ -555,6 +829,8 @@ async function exportJavaBedrockConversion({ planId, destination, confirmed }) {
   const plan = plans.get(planId);
   if (!plan) throw localizedError('stage4.previewRequired');
   await validateExportDestination(destination, plan.root, plan.sourceDirectory);
+  if (!(plan.report.target === 'java' ? /\.zip$/i : /\.(?:mcpack|zip)$/i).test(destination))
+    throw localizedError('stage4.invalidExportDirectory');
   if (confirmed !== true && (plan.report.review.length || plan.report.resources.some(row => row.status !== 'direct' || row.reasons.length)))
     throw localizedError('stage4.confirmExport');
   const zip = new Zip();
@@ -566,7 +842,7 @@ async function exportJavaBedrockConversion({ planId, destination, confirmed }) {
   try {
     await writeNew(reportPath, portableJson({ draft: plan.draft, ...plan.report, markers: plan.markers }));
     reportWritten = true;
-    if (plan.root) await core.saveProjectNotes(plan.root, current => mergeProjectMarkers(current, plan.markers));
+    if (plan.root && plan.markers.length) await core.saveProjectNotes(plan.root, current => mergeProjectMarkers(current, plan.markers));
   } catch (error) {
     await fs.unlink(destination);
     if (reportWritten) await fs.unlink(reportPath);

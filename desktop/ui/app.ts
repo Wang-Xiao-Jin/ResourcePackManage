@@ -830,6 +830,13 @@ function option(label:string,active:boolean,action:()=>void){const button=docume
 function releaseMatches(candidates:string[],query:string){return candidates.filter(id=>id.includes(query.trim()));}
 function projectReleaseCandidates(owned:string[],catalog:string[],all:boolean){return all?[...new Set([...catalog,...owned])]:owned;}
 function conversionReleaseCandidates(convertible:string[],active?:string){return convertible.filter(id=>id!==active);}
+function activeJavaVersion(){
+  if(!current||current.edition==='bedrock')return;
+  return current.variantRefs?.find(ref=>ref.variantId===current?.version)?.targetGameVersion??current.version;
+}
+function conversionTargets(){
+  return conversionReleaseCandidates([...new Set([...choices,...catalogVersionIds()])],activeJavaVersion());
+}
 function formatReleaseCandidates(profiles:ReleaseProfile[]){return profiles.map(profile=>profile.id).reverse();}
 function finishRelease(action:()=>void){closePicker();trigger.focus();action();}
 function renderReleaseActions(){
@@ -849,8 +856,10 @@ function renderReleaseActions(){
   })));
   const label=document.createElement('strong');label.textContent=pickerVersionLabel(target);
   const blank=option(t('project.createBlankVersion'),false,()=>add('blank'));
-  const derive=option(t('project.deriveVersion'),false,()=>add('convert'));
-  derive.disabled=!current||!choices.includes(current.version)||!choices.includes(target);
+  const wizard=current?.edition==='bedrock'||row?.ref.edition==='bedrock';
+  const derive=option(t(wizard?'project.previewConversion':'project.deriveVersion'),false,()=>wizard?
+    finishRelease(()=>ConversionWizard.openPack(current,row??version)):add('convert'));
+  derive.disabled=!current||!wizard&&(activeJavaVersion()==='compatible'||activeJavaVersion()===version);
   if(derive.disabled)derive.title=t('project.deriveVersionUnavailable');
   releaseActions.append(label,blank,derive);
 }
@@ -905,7 +914,7 @@ function loadPickerEdition(){
   void versionCatalog(edition).then(()=>{if(!picker.hidden&&pickerEdition===edition)renderPicker();})
     .catch(error=>{
       if(picker.hidden||pickerEdition!==edition)return;
-      if(releaseMenu?.local&&Array.from(releaseMenu.local.values()).some(ref=>ref.edition===edition)){
+      if(releaseMenu?.ids().some(id=>(releaseMenu?.local?.get(id)?.edition??versionEdition(id))===edition)){
         renderPicker();text('notice',String(error));
       }else versions.textContent=String(error);
     });
@@ -945,13 +954,10 @@ function chooseClientFamily(name:string,query=''){
 }
 bindRelease('client-family',{ids:()=>clientIds,status:true,chooseFamily:chooseClientFamily,choose:id=>finishRelease(()=>chooseClientFamily(group(id),id))});
 setReleaseButton(element<HTMLButtonElement>('client-family'),'','allFamilies');
-bindRelease('convert-target',{catalog:true,ids:()=>[
-  ...conversionReleaseCandidates(choices,current?.version),
-  ...catalogVersionIds().filter(id=>pickerSources.get(id)?.ref.edition==='bedrock'),
-],choose:id=>finishRelease(()=>{
+bindRelease('convert-target',{catalog:true,ids:conversionTargets,choose:id=>finishRelease(()=>{
   const row=pickerSources.get(id);
   if(row?.ref.edition==='bedrock')ConversionWizard.openPack(current,row);
-  else setReleaseButton(trigger,id);
+  else {setReleaseButton(trigger,id);targets();}
 })});
 bindRelease('current-version',{
   catalog:true,project:true,ids:()=>projectReleaseCandidates((current?.versionIds??[]).map(variantPickerId),
@@ -967,15 +973,16 @@ bindRelease('current-version',{
   },
 });
 for(const [id,editions] of [
-  ['pc-version',['bedrock','netease']],['pc-source-version',['java']],['pc-base-version',['bedrock']],['mcv-version',editionOptions],
+  ['pc-version',editionOptions],['pc-source-version',editionOptions],['pc-base-version',['bedrock']],['mcv-version',editionOptions],
 ] as [string,VersionEdition[]][]){
-  bindRelease(`${id}-picker`,{catalog:true,editions,ids:()=>catalogVersionIds().filter(version=>
+  bindRelease(`${id}-picker`,{catalog:true,editions,initialEdition:()=>id==='pc-version'?field('pc-edition').value as VersionEdition:
+    id==='pc-source-version'?field('pc-source-edition').value as VersionEdition:editions[0],ids:()=>catalogVersionIds().filter(version=>
     id!=='pc-base-version'||pickerSources.get(version)?.ref.channel==='release'),choose:version=>finishRelease(()=>{
-    if(id==='pc-version'){
-      const edition=field('pc-edition');
-      edition.value=versionEdition(version);
-      edition.dispatchEvent(new Event('change'));
-    }else if(id==='mcv-version'){
+    if(id.startsWith('pc-')){
+      ConversionWizard.chooseCatalogVersion(id,versionText(version),versionEdition(version),pickerSources.get(version));
+      return;
+    }
+    if(id==='mcv-version'){
       const format=element<HTMLSelectElement>('mcv-target-format');
       if(format.value==='java'||format.value==='bedrock'){
         format.value=versionEdition(version)==='java'?'java':'bedrock';
@@ -987,10 +994,6 @@ for(const [id,editions] of [
     input.value=versionText(version);
     input.dispatchEvent(new Event('input'));
     input.dispatchEvent(new Event('change'));
-    if(id==='pc-version'||id==='pc-base-version'){
-      const row=pickerSources.get(version);
-      if(row)ConversionWizard.chooseCatalogVersion(id,row);
-    }
   })});
 }
 search.oninput=renderPicker;picker.onpointermove=event=>{lastPoint={x:event.clientX,y:event.clientY};};versions.onpointerenter=()=>clearTimeout(timer);picker.onpointerleave=()=>clearTimeout(timer);
@@ -999,10 +1002,17 @@ picker.onkeydown=event=>{const target=event.target as HTMLElement;if(event.key==
 window.addEventListener('resize',place);window.addEventListener('scroll',event=>{if(!(event.target instanceof Node&&picker.contains(event.target)))place();},true);
 function targets(){
   const button=element<HTMLButtonElement>('convert-target');
-  const available=conversionReleaseCandidates(choices,current?.version);
+  const available=conversionTargets().filter(id=>versionEdition(id)==='java');
   setReleaseButton(button,available.includes(button.value)?button.value:available[0]??'');
-  button.disabled=!available.length;
-  element<HTMLButtonElement>('convert').disabled=!available.length||!choices.includes(current?.version||'');
+  button.disabled=!current;
+  const version=activeJavaVersion(),mode=element<HTMLSelectElement>('conversion-mode');
+  const before=builtInVersions.find(entry=>entry.id===version),after=builtInVersions.find(entry=>entry.id===button.value);
+  const overlay=mode.querySelector<HTMLOptionElement>('option[value="overlay"]')!;
+  overlay.disabled=!!before&&!!after&&(!before.features.packOverlays&&!after.features.packOverlays||JSON.stringify(before.format)===JSON.stringify(after.format));
+  mode.disabled=!version||version==='compatible';
+  if(overlay.disabled||mode.disabled)mode.value='direct';
+  window.uiDropdown.sync(mode);
+  element<HTMLButtonElement>('convert').disabled=!current||!available.length||version==='compatible';
 }
 async function loadVersions(){const data=await request<Catalog>('releases');choices=data.convertible;ids=[...new Set([...data.projectIds,...builtInVersions.map(profile=>profile.id).reverse()])];latest=ids.includes(data.latest)?data.latest:ids[0]??'';if(!picker.hidden)renderPicker();targets();text('catalog-status',()=>t('project.releaseCatalog',{source:t(data.offline?'settings.clients.offlineCatalog':'settings.clients.officialCatalog'),version:latest,suffix:choices.includes(latest)?'':t('project.conversionUnverified')}));}
 click('versions',async()=>{await loadVersions();await versionCatalog('java',true);if(!picker.hidden)renderPicker();});
@@ -1017,7 +1027,12 @@ click('download',async()=>{
   const queued=await request<string>('download',id);
   text('notice',t('settings.clients.queuedVersion',{version:queued}));await syncDownloads();
 });void syncDownloads();window.setInterval(()=>{if(currentScreenId==='settings-screen'||panel.open||downloads.jobs.some(activeJob))void syncDownloads().then(drawAvailable);},1000);
-click('convert',async()=>{const result=await request<{destination:string;review:number}|null>('convert',field('convert-target').value,field('conversion-mode').value);if(result)text('notice',t('project.conversionReview',{count:result.review,path:result.destination}));});
+click('convert',async()=>{
+  const target=field('convert-target').value,row=pickerSources.get(target);
+  if(current?.edition==='bedrock'){ConversionWizard.openPack(current,row??target);return;}
+  const result=await request<{destination:string;review:number}|null>('convert',target,field('conversion-mode').value,row?.ref);
+  if(result)text('notice',t('project.conversionReview',{count:result.review,path:result.destination}));
+});
 const draftTitle=()=>importing?t('project.createFromPack'):t('project.createNewPack');
 function screen(id:string){currentScreenId=id;if(id!=='library')clearResourcePreview();closePicker();for(const view of ['landing','opening','draft','library','settings-screen','resource-relations'])element(view).hidden=view!==id;
   syncWorkspaceNavigation();

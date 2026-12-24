@@ -7,9 +7,9 @@ const rules=require('../version-rules.cjs');
 const {createRulePluginHost,evaluateRuleGraph}=require('../rule-plugins.cjs');
 const core=require('../project.cjs');
 const {encodePng}=require('../tools/codec.cjs');
-const {buildOverlayConversion,convert}=require('../conversion.cjs');
+const {buildConversion,buildOverlayConversion,convert}=require('../conversion.cjs');
 const Zip=require('adm-zip');
-const {resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease,catalog}=require('../official.cjs');
+const {resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease,catalog,convertible,packFields}=require('../official.cjs');
 const {createMcLang}=require('../mc-lang.cjs');
 const {archiveSource,resolveTemplateReaders,mixTemplateSources}=require('../resource-sources.cjs');
 const vm=require('node:vm'),ts=require('typescript'),{readFileSync}=require('node:fs');
@@ -453,6 +453,102 @@ test('正式版边界、主次格式和特性按版本解析',()=>{
   assert.equal(rules.versionFeatures('1.16').hexTextColors,true);
   assert.equal(rules.versionFeatures('1.20.2').guiSprites,true);
   assert.equal(rules.versionFeatures('1.21.11').majorMinorFormat,true);
+});
+
+test('所有内置 Java 正式版都能作为转换输入与输出，非内置版采用已验证客户端格式',async()=>{
+  assert.deepEqual([...convertible].sort(),Object.keys(rules.profiles).sort());
+  assert.deepEqual(rules.profiles['26.4.1'],[104,0]);
+  assert.deepEqual(rules.profiles['26.4'],[104,0]);
+  const clients=convertible.map(id=>({id,format:rules.profiles[id],keys:new Set()}));
+  clients.push({id:'26.4-rc-1',gameVersion:'26.4-rc-1',format:[103,1],keys:new Set()});
+  for(const [index,from] of clients.entries()){
+    const to=clients[(index+1)%clients.length];
+    const input={keys:['pack.mcmeta'],read:()=>Buffer.from(JSON.stringify({pack:{description:'sample',...packFields(from.format)}}))};
+    const {zip,report}=await buildConversion(null,from.id,to.id,from,to,input);
+    assert.deepEqual(JSON.parse(zip.readAsText('pack.mcmeta')).pack,{description:'sample',...packFields(to.format)},to.id);
+    assert.deepEqual(report.review,[],from.id);
+  }
+});
+
+test('版本转换保留主体与伴生关系，双向迁移模型引用、语言路径及明确对应的翻译键',async()=>{
+  const old='assets/minecraft/textures/blocks/planks_big_oak.png',modern='assets/minecraft/textures/block/dark_oak_planks.png';
+  const model='assets/minecraft/models/block/board.json',lang='assets/minecraft/lang/zh_CN.lang',json='assets/minecraft/lang/zh_cn.json';
+  const a={format:2,keys:new Set([old,model]),languages:{en_us:{template:{'tile.wood.big_oak.name':'Dark Oak Wood Planks'}}}};
+  const b={format:[104,0],keys:new Set([modern,model]),languages:{en_us:{template:{'block.minecraft.dark_oak_planks':'Dark Oak Planks'}}}};
+  const resources={
+    'pack.mcmeta':JSON.stringify({pack:{pack_format:2,description:'Template'}}),
+    [old]:'png',[old+'.mcmeta']:'{"animation":{}}',[lang]:'tile.wood.big_oak.name=自定义木板\n',
+    [model]:'{"textures":{"side":"minecraft:blocks/planks_big_oak","top":"#side"}}'
+  };
+  const input={keys:Object.keys(resources),read:key=>Buffer.from(resources[key])};
+  const {zip,report}=await buildConversion(null,'1.10.2','26.4.1',a,b,input);
+  assert.equal(zip.readAsText(modern+'.mcmeta'),resources[old+'.mcmeta']);
+  assert.deepEqual(JSON.parse(zip.readAsText(model)).textures,{side:'minecraft:block/dark_oak_planks',top:'#side'});
+  assert.equal(JSON.parse(zip.readAsText(json))['block.minecraft.dark_oak_planks'],'自定义木板');
+  assert.deepEqual(report.translationChanges[0].changes,[['tile.wood.big_oak.name','block.minecraft.dark_oak_planks']]);
+  const back=await buildConversion(null,'26.4.1','1.10.2',b,a,{keys:zip.getEntries().map(item=>item.entryName),read:key=>zip.readFile(key)});
+  assert.equal(back.zip.readAsText(lang),resources[lang]);
+  assert.equal(back.zip.readAsText(old),'png');
+  assert.equal(back.zip.readAsText(old+'.mcmeta'),resources[old+'.mcmeta']);
+  assert.deepEqual(JSON.parse(back.zip.readAsText(model)),JSON.parse(resources[model]));
+});
+
+test('路径冲突及不确定的翻译键保留原始内容，无法无损表达的语言文件写入复核清单',async()=>{
+  const old='assets/minecraft/textures/blocks/stone.png',modern=old.replace('blocks','block');
+  const lang='assets/minecraft/lang/zh_cn.lang',json='assets/minecraft/lang/zh_cn.json';
+  const from={format:3,keys:new Set([old]),languages:{en_us:{template:{'tile.stone.name':'Stone'}}}};
+  const to={format:46,keys:new Set([modern]),languages:{en_us:{template:{'block.minecraft.stone':'Stone'}}}};
+  const source={[old]:'source',[old+'.mcmeta']:'side',[modern]:'other',[lang]:'tile.stone.name=甲\nblock.minecraft.stone=乙\ncustom.unknown=未确认'};
+  const result=await buildConversion(null,'1.12.2','1.21.4',from,to,{keys:Object.keys(source),read:key=>Buffer.from(source[key])});
+  const {zip,report}=result;
+  for(const key of [old,modern,old+'.mcmeta'])assert.equal(zip.readAsText(key),source[key]);
+  assert.deepEqual(JSON.parse(zip.readAsText(json)),rules.parseLangFile(source[lang]));
+  assert.deepEqual(report.review.find(([key])=>key===lang)[2].map(item=>item.key),['tile.stone.name','custom.unknown']);
+  const raw=Buffer.from(JSON.stringify({'block.minecraft.stone':'第一行\n第二行'}));
+  const reversed=await buildConversion(null,'1.21.4','1.12.2',to,from,{keys:[json],read:()=>raw});
+  assert.deepEqual(reversed.zip.readFile(json),raw);
+  assert.equal(reversed.report.review[0][0],json);
+});
+
+test('大小写路径、重复键和参数冲突不丢译文，旧版草方块与草植物有不同语义',async()=>{
+  const lower='assets/mod/lang/zh_cn.lang',upper='assets/mod/lang/zh_CN.lang';
+  const legacy={format:2,keys:new Set()},old={format:3,keys:new Set()};
+  for(const keys of [[lower,upper],[upper,lower]]){
+    const input={keys,read:key=>Buffer.from('title='+key)};
+    const {zip,report}=await buildConversion(null,'1.10.2','1.12.2',legacy,old,input);
+    for(const key of keys)assert.equal(zip.readAsText(key),'title='+key);
+    assert.equal(report.review.length,2);
+  }
+  const {translationLinks,samePlaceholders}=require('../resource-names.cjs');
+  const then={zh_cn:{template:{'tile.grass.name':'草方块','tile.tallgrass.grass.name':'草',
+    'tile.stone.granite.name':'花岗岩','tile.cloth.white.name':'白色羊毛','menu.welcome':'欢迎 %1$s'}}};
+  const now={zh_cn:{template:{'block.minecraft.grass_block':'草方块','block.minecraft.grass':'草',
+    'block.minecraft.granite':'花岗岩','block.minecraft.white_wool':'白色羊毛','menu.welcome':'欢迎 %1$s'}}};
+  const forward=translationLinks(then,now),reverse=translationLinks(now,then);
+  for(const [id,block] of [['grass','grass_block'],['tallgrass.grass','grass'],['stone.granite','granite'],['cloth.white','white_wool']]){
+    assert.equal(forward('tile.'+id+'.name'),'block.minecraft.'+block);
+    assert.equal(reverse('block.minecraft.'+block),'tile.'+id+'.name');
+  }
+  assert.equal(samePlaceholders('你好 %1','Hi %1 %2'),false);
+  assert.equal(samePlaceholders('%% %1$s','%% %2$d'),false);
+  const key='assets/minecraft/lang/zh_cn.lang',duplicate='assets/mod/lang/en_us.json';
+  const source=Buffer.from('{"title":"first","title":"last"}');
+  const from={...old,languages:then},to={format:4,keys:new Set(),languages:now};
+  const warning=await buildConversion(null,'1.12.2','1.13',from,to,{keys:[key],read:()=>Buffer.from('menu.welcome=欢迎')});
+  assert.equal(warning.report.review[0][2][0].reason,'language-value-incompatible');
+  const result=await buildConversion(null,'1.13','1.12.2',to,from,{keys:[duplicate],read:()=>source});
+  assert.deepEqual(result.zip.readFile(duplicate),source);
+  assert.equal(result.report.review[0][0],duplicate);
+});
+
+test('模型中仅引用客户端的贴图也会迁移，无法确定的槽位单独报告',async()=>{
+  const model='assets/minecraft/models/block/stone.json';
+  const from={format:3,keys:new Set([model,'assets/minecraft/textures/blocks/stone_granite.png','assets/minecraft/textures/blocks/unknown.png'])};
+  const to={format:4,keys:new Set([model,'assets/minecraft/textures/block/granite.png'])};
+  const raw=Buffer.from('{"textures":{"all":"minecraft:blocks/stone_granite","end":"blocks/unknown"}}');
+  const {zip,report}=await buildConversion(null,'1.12.2','1.13',from,to,{keys:[model],read:()=>raw});
+  assert.deepEqual(JSON.parse(zip.readAsText(model)).textures,{all:'minecraft:block/granite',end:'blocks/unknown'});
+  assert.deepEqual(report.review[0][2],{slot:'end',reference:'blocks/unknown'});
 });
 
 test('旧语言文件保留注释和顺序并支持删除键',()=>{

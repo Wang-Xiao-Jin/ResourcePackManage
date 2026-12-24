@@ -4,50 +4,167 @@ const path=require('node:path');
 const Zip=require('adm-zip');
 const {resources,resolveDir}=require('./project.cjs');
 const {convertible,packFields}=require('./official.cjs');
-const {resolveVersionFormat,normalizeFormatTuple,compareFormat,versionFeatures,parseLangFile,serializeLangFile,overlayDirectory}=require('./version-rules.cjs');
+const {resolveVersionFormat,normalizeFormatTuple,compareFormat,versionFeatures,serializeLangFile,overlayDirectory}=require('./version-rules.cjs');
 const sources={flatten:'https://minecraft.wiki/w/Java_Edition_1.13/Resource_pack_changes',items:'https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-4',metadata:'https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9'};
-const {block:blockNames,item:itemNames}=require('./version-rules.cjs').legacyTextureNames;
-function candidate(key,source,target){
-  let name=key;const old=!versionFeatures(source).flattenedTextures,back=!versionFeatures(target).flattenedTextures;
-  if(old!==back){const match=name.match(/^assets\/minecraft\/textures\/(blocks?|items?)\/([^/]+)\.png$/);if(match){const block=match[1].startsWith('block');const names=block?blockNames:itemNames;const map=old?names:Object.fromEntries(Object.entries(names).map(([before,after])=>[after,before]));const base=Object.hasOwn(map,match[2])?map[match[2]]:match[2];name=`assets/minecraft/textures/${block?'block':'item'}${back?'s':''}/${base}.png`;}}
-  const modern=id=>compareFormat(resolveVersionFormat(id),[84,0])>=0;
-  if(modern(source)!==modern(target)){const before=modern(target)?'broken_elytra':'elytra_broken',after=modern(target)?'elytra_broken':'broken_elytra';name=name.replace(new RegExp(`^(assets/minecraft/textures/items?/)${before}\\.png$`),`$1${after}.png`);}
-  return name;
+const {translationLinks,languageEntries,samePlaceholders}=require('./resource-names.cjs');
+const textureNames=require('./version-rules.cjs').legacyTextureNames;
+const oldTextures=Object.fromEntries(Object.entries(textureNames).map(([kind,names])=>
+  [kind,new Map(Object.entries(names).map(([old,current])=>[current,old]))]));
+function pairFeatures(source,target,from,to){
+  if(source===target||![source,target].every((id,index)=>{
+    const client=index?to:from;
+    return (convertible.includes(id)||client.gameVersion===id)&&normalizeFormatTuple(client.format)?.[0]>0;
+  }))throw localizedError('conversion.error.unsupportedPair');
+  return [versionFeatures(from.format),versionFeatures(to.format)];
+}
+function textureDestination(path,before,after,to){
+  if(to.keys.has(path))return path;
+  const match=/^assets\/minecraft\/textures\/(blocks?|items?)\/([^/]+)\.png$/.exec(path);
+  if(!match)return;
+  const kind=match[1].startsWith('block')?'block':'item';
+  let name=match[2];
+  if(before.flattenedTextures!==after.flattenedTextures){
+    if(after.flattenedTextures){
+      const normalized=name.replace(/_(?:big|roofed)_oak(?=_top$|$)/,'_dark_oak');
+      if(Object.hasOwn(textureNames[kind],normalized))name=textureNames[kind][normalized];
+    }else name=oldTextures[kind].get(name)??name;
+  }
+  if(before.major<84&&after.major>=84&&name==='broken_elytra')name='elytra_broken';
+  if(before.major>=84&&after.major<84&&name==='elytra_broken')name='broken_elytra';
+  const prefix='assets/minecraft/textures/'+kind+(after.flattenedTextures?'/':'s/');
+  const choices=[name];
+  if(!after.flattenedTextures&&name.includes('_dark_oak')){
+    choices.push(name.replace('_dark_oak',name.startsWith('sapling_')?'_roofed_oak':'_big_oak'));
+  }
+  const matches=choices.map(base=>prefix+base+'.png').filter(key=>to.keys.has(key));
+  if(matches.length===1)return matches[0];
+}
+function convertLanguage(key,bytes,before,after,link,languages,report){
+  const entries=languageEntries(bytes,key);
+  const locale=key.split('/').pop().split('.')[0].toLowerCase();
+  const changes=[],uncertain=[],translated=Object.create(null);
+  for(const [id,value] of entries){
+    if(value===null||after.langFormat==='lang'&&(!id||id.startsWith('#')||/[=\r\n]/.test(id)||/[\r\n]/.test(value)))
+      throw localizedError('mcLang.invalid');
+    const next=link?link(id):id;
+    const target=link&&next?(languages?.[locale]?.template[next]??languages?.en_us?.template[next]):undefined;
+    const reason=!next?'missing-mapping':next!==id&&entries.has(next)?'ambiguous-mapping':
+      typeof target==='string'&&!samePlaceholders(value,target)?'language-value-incompatible':null;
+    if(reason){
+      uncertain.push({key:id,reason,candidate:next??null});
+      translated[id]=value;
+    }else{
+      translated[next]=value;
+      if(id!==next)changes.push([id,next]);
+    }
+  }
+  if(uncertain.length)report.review.push([key,t('conversion.report.translationReview'),uncertain]);
+  if(changes.length)report.translationChanges.push({path:key,changes});
+  if(before.langFormat===after.langFormat&&!changes.length)return bytes;
+  return Buffer.from(after.langFormat==='lang'?serializeLangFile(translated):JSON.stringify(translated,null,2)+'\n');
+}
+function convertModelTextures(key,bytes,move,originalKeys,report){
+  const model=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  if(!isObject(model?.textures))return bytes;
+  const edits=[];
+  for(const [slot,ref] of Object.entries(model.textures)){
+    if(typeof ref!=='string'||ref.startsWith('#'))continue;
+    const match=/^(?:minecraft:)?([a-z0-9_./-]+)$/.exec(ref);
+    if(!match)continue;
+    const original='assets/minecraft/textures/'+match[1]+'.png';
+    const destination=move(original);
+    if(!destination&&originalKeys.has(original))report.review.push([key,t('conversion.report.textureReference'),{slot,reference:ref}]);
+    if(!destination||destination===original)continue;
+    const next=(ref.includes(':')?'minecraft:':'')+destination.slice('assets/minecraft/textures/'.length,-4);
+    model.textures[slot]=next;
+    edits.push([slot,ref,next]);
+  }
+  if(!edits.length)return bytes;
+  report.changed.push([key,t('conversion.report.modelTextures'),edits]);
+  return Buffer.from(JSON.stringify(model,null,2)+'\n');
 }
 async function buildConversion(root,source,target,from,to,input){
-  if(!convertible.includes(source)||!convertible.includes(target)||source===target)throw localizedError('conversion.error.unsupportedPair');
+  const [before,after]=pairFeatures(source,target,from,to);
   input??=await resources(root);
-  const report={source,target,status:t('conversion.report.pendingQa'),sources,changed:[],review:[]};const zip=new Zip();const occupied=new Set(input.keys.map(key=>key.toLowerCase()));const planned=new Map();
-  const fromLang=versionFeatures(source).langFormat,toLang=versionFeatures(target).langFormat;
+  const report={source,target,sourceFormat:from.format,targetFormat:to.format,status:t('conversion.report.pendingQa'),
+    sources,changed:[],translationChanges:[],review:[]};
+  const zip=new Zip(),occupied=new Set(input.keys.map(key=>key.toLowerCase())),planned=new Map();
+  const languages=new Set(),imageOf=key=>key.replace(/\.png\.mcmeta$/,'.png');
+  const imageTarget=key=>from.keys.has(key)?textureDestination(key,before,after,to):undefined;
   for(const key of input.keys){
     const equipment=/^(assets\/[^/]+\/)(models\/equipment|equipment)\/(.+\.json)$/.exec(key);
-    if(equipment){
-      const before=versionFeatures(source).equipmentDir,after=versionFeatures(target).equipmentDir;
-      if(before&&after&&before!==after&&equipment[2]===before)planned.set(key,`${equipment[1]}${after}/${equipment[3]}`);
+    if(equipment&&before.equipmentDir===equipment[2]&&after.equipmentDir&&before.equipmentDir!==after.equipmentDir){
+      planned.set(key,equipment[1]+after.equipmentDir+'/'+equipment[3]);
       continue;
     }
     const lang=/^(assets\/[^/]+\/lang\/)([^/]+)\.(lang|json)$/i.exec(key);
-    if(lang&&fromLang!==toLang&&lang[3].toLowerCase()===fromLang){planned.set(key,lang[1]+lang[2].toLowerCase()+'.'+toLang);continue;}
-    const image=key.replace(/\.png\.mcmeta$/,'.png');if(!image.endsWith('.png')||!from.keys.has(image))continue;const next=candidate(image,source,target);if(next!==image&&to.keys.has(next))planned.set(key,next+key.slice(image.length));
-  }
-  const counts=new Map();for(const dest of planned.values())counts.set(dest.toLowerCase(),(counts.get(dest.toLowerCase())||0)+1);
-  const blocked=new Set();for(const [key,dest] of planned){if(occupied.has(dest.toLowerCase())||counts.get(dest.toLowerCase())>1)blocked.add(key.replace(/\.png\.mcmeta$/,'.png'));}
-  for(const key of input.keys){let name=key,bytes=await input.read(key);const image=key.replace(/\.png\.mcmeta$/,'.png');
-    if(key==='pack.mcmeta'){const meta=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));const expected=packFields(from.format);if(Object.entries(expected).some(([field,value])=>JSON.stringify(meta.pack[field])!==JSON.stringify(value)))report.review.push([key,t('conversion.report.sourceFormatMismatch')]);for(const field of ['pack_format','min_format','max_format','supported_formats'])delete meta.pack[field];Object.assign(meta.pack,packFields(to.format));if(meta.overlays||meta.filter)report.review.push([key,t('conversion.report.overlaysOrFilters')]);bytes=Buffer.from(JSON.stringify(meta,null,2));report.changed.push([key,t('conversion.report.metadataUpdated'),sources.metadata]);}
-    else if(blocked.has(image)){report.review.push([key,t('conversion.report.pathCollision')]);}
-    else if(planned.has(key)){
-      name=planned.get(key);
-      if(fromLang!==toLang&&/\/lang\/[^/]+\.(lang|json)$/i.test(key)){
-        try{
-          const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-          const values=fromLang==='lang'?parseLangFile(text):JSON.parse(text);
-          if(!values||Array.isArray(values)||typeof values!=='object'||Object.entries(values).some(([langKey,value])=>typeof value!=='string'||toLang==='lang'&&(!langKey||langKey.startsWith('#')||/[=\r\n]/.test(langKey)||/[\r\n]/.test(value))))throw new Error();
-          bytes=Buffer.from(toLang==='lang'?serializeLangFile(values):JSON.stringify(values,null,2)+'\n');
-        }catch{name=key;report.review.push([key,t('conversion.report.unverifiedRule')]);}
-      }
-      if(name!==key)report.changed.push([key,name,...(fromLang!==toLang?[sources.flatten]:[]),...(name.includes('elytra')?[sources.items]:[])]);
+    if(lang&&lang[3].toLowerCase()===before.langFormat){
+      const code=lang[2].toLowerCase();
+      const name=after.legacyMixedCaseLang?code.replace(/_([^_]+)$/,(_,region)=>'_'+region.toUpperCase()):code;
+      const next=lang[1]+name+'.'+after.langFormat;
+      if(next!==key)planned.set(key,next);
+      languages.add(key);
+      continue;
     }
-    else if(key!=='pack.png'&&!(image.endsWith('.png')&&to.keys.has(image)&&from.keys.has(image)))report.review.push([key,t('conversion.report.unverifiedRule')]);
+    const image=imageOf(key);
+    if(!image.endsWith('.png'))continue;
+    const next=imageTarget(image);
+    if(next&&next!==image)planned.set(key,next+key.slice(image.length));
+  }
+  const counts=new Map();
+  for(const key of input.keys){
+    const dest=(planned.get(key)??key).toLowerCase();
+    counts.set(dest,(counts.get(dest)??0)+1);
+  }
+  const blocked=new Set();
+  for(const key of input.keys){
+    const path=(planned.get(key)??key).toLowerCase();
+    const moving=key.toLowerCase()!==path;
+    if(counts.get(path)>1||moving&&(occupied.has(path)||
+      path.endsWith('.png')&&occupied.has(path+'.mcmeta')||path.endsWith('.png.mcmeta')&&occupied.has(imageOf(path))))blocked.add(imageOf(key));
+  }
+  const move=path=>blocked.has(path)?undefined:imageTarget(path);
+  let link;
+  for(const key of input.keys){
+    let name=key,bytes=await input.read(key);
+    const image=imageOf(key);
+    if(key==='pack.mcmeta'){
+      const meta=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));
+      const expected=packFields(from.format);
+      if(Object.entries(expected).some(([field,value])=>JSON.stringify(meta.pack[field])!==JSON.stringify(value)))
+        report.review.push([key,t('conversion.report.sourceFormatMismatch')]);
+      for(const field of formatFields)delete meta.pack[field];
+      Object.assign(meta.pack,packFields(to.format));
+      if(meta.overlays||meta.filter)report.review.push([key,t('conversion.report.overlaysOrFilters')]);
+      if(!versionFeatures(resolveVersionFormat(target)?target:to.format).jsonTextDescription&&typeof meta.pack.description!=='string'){
+        const description=meta.pack.description;
+        if(isObject(description)&&Object.keys(description).length===1&&typeof description.text==='string')meta.pack.description=description.text;
+        else report.review.push([key,t('conversion.report.description')]);
+      }
+      bytes=Buffer.from(JSON.stringify(meta,null,2));
+      report.changed.push([key,t('conversion.report.metadataUpdated'),sources.metadata]);
+    }else if(blocked.has(image)){
+      report.review.push([key,t('conversion.report.pathCollision'),planned.get(key)??key]);
+    }else if(languages.has(key)){
+      const vanilla=key.startsWith('assets/minecraft/');
+      if(vanilla)link??=translationLinks(from.languages,to.languages);
+      try{
+        bytes=convertLanguage(key,bytes,before,after,vanilla?link:null,to.languages,report);
+        name=planned.get(key)??key;
+      }catch{
+        report.review.push([key,t('conversion.report.invalidLanguage'),planned.get(key)??key]);
+      }
+    }else if(planned.has(key))name=planned.get(key);
+    else if(/^assets\/[^/]+\/models\/(?:block|item)\/.+\.json$/.test(key)){
+      try{bytes=convertModelTextures(key,bytes,move,from.keys,report);}
+      catch{report.review.push([key,t('conversion.report.unverifiedRule')]);}
+      if(!to.keys.has(key)||before.clientItemsAndEquipment!==after.clientItemsAndEquipment&&key.includes('/models/item/'))
+        report.review.push([key,t('conversion.report.modelStructure')]);
+    }else if(key!=='pack.png'&&!(image.endsWith('.png')&&to.keys.has(image)&&from.keys.has(image))){
+      report.review.push([key,t('conversion.report.unverifiedRule')]);
+    }
+    if(name!==key)report.changed.push([key,name,...(before.flattenedTextures!==after.flattenedTextures?[sources.flatten]:[]),
+      ...(name.includes('elytra')||key.includes('/equipment/')?[sources.items]:[])]);
     zip.addFile(name,bytes);
   }
   return {zip,report,occupied};
@@ -86,7 +203,7 @@ function encodeRange(range,modern,legacyKey){
   return fields;
 }
 async function buildOverlayConversion(root,source,target,from,to){
-  if(!convertible.includes(source)||!convertible.includes(target)||source===target)throw localizedError('conversion.error.unsupportedPair');
+  pairFeatures(source,target,from,to);
   const sourceFormat=normalizeFormatTuple(from.format),targetFormat=normalizeFormatTuple(to.format);
   if(!sourceFormat||!targetFormat||compareFormat(sourceFormat,targetFormat)===0)rejectRange();
   const ascending=compareFormat(sourceFormat,targetFormat)<0;

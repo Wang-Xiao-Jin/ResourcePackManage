@@ -70,6 +70,7 @@ test('发布计划在缺失当前版本或更新条目时中止',async context=>
 test('受管发行计划包含模型服务、创作台样式和编译脚本',()=>{
   const plan=payloadPlan();
   for(const name of [
+    'conversion.cjs','java-bedrock-conversion.cjs','cross-edition-mappings.cjs','resource-graph.cjs','resource-names.cjs',
     'models/index.cjs','models/ir.cjs','models/java-model.cjs','models/geo-model.cjs','models/bbmodel.cjs',
     'models/entity-presets.cjs','models/model-project.cjs','models/jem-model.cjs','models/cem-provider.cjs','ui/creator.css',
     'ui/build/creator-viewport.js','ui/build/creator-workspace.js',

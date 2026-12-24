@@ -8,7 +8,7 @@ const releaseGroups = [
   [12,'1.19.3'],[13,'1.19.4'],[15,'1.20 1.20.1'],[18,'1.20.2'],[22,'1.20.3 1.20.4'],
   [32,'1.20.5 1.20.6'],[34,'1.21 1.21.1'],[42,'1.21.2 1.21.3'],[46,'1.21.4'],[55,'1.21.5'],
   [63,'1.21.6'],[64,'1.21.7 1.21.8'],[[69,0],'1.21.9 1.21.10'],[[75,0],'1.21.11'],
-  [[84,0],'26.1 26.1.1 26.1.2'],[[88,0],'26.2'],[[97,1],'26.3']
+  [[84,0],'26.1 26.1.1 26.1.2'],[[88,0],'26.2'],[[97,1],'26.3'],[[104,0],'26.4 26.4.1']
 ];
 const profiles = Object.freeze(Object.fromEntries(releaseGroups.flatMap(([format, versions]) =>
   versions.split(' ').map(version => [version, Array.isArray(format) ? Object.freeze([...format]) : format])
@@ -69,7 +69,13 @@ const woods=['oak','spruce','birch','jungle','acacia','dark_oak'];
 const colors=['white','orange','magenta','light_blue','yellow','lime','pink','gray','silver','cyan','purple','blue','brown','green','red','black'];
 const blockNames=Object.fromEntries([
   ...woods.flatMap(wood=>[[`planks_${wood}`,`${wood}_planks`],[`log_${wood}`,`${wood}_log`],[`log_${wood}_top`,`${wood}_log_top`],[`leaves_${wood}`,`${wood}_leaves`],[`sapling_${wood}`,`${wood}_sapling`]]),
-  ...colors.map(color=>[`wool_colored_${color}`,`${color==='silver'?'light_gray':color}_wool`]),
+  ...['granite','diorite','andesite'].flatMap(rock=>[[`stone_${rock}`,rock],[`stone_${rock}_smooth`,`polished_${rock}`]]),
+  ...colors.flatMap(color=>{
+    const current=color==='silver'?'light_gray':color;
+    return [['wool_colored','wool'],['glass','stained_glass'],['glass_pane_top','stained_glass_pane_top'],
+      ['concrete','concrete'],['concrete_powder','concrete_powder'],['hardened_clay_stained','terracotta']]
+      .map(([old,kind])=>[`${old}_${color}`,`${current}_${kind}`]);
+  }),
   ['stonebrick','stone_bricks'],['grass_top','grass_block_top'],['grass_side','grass_block_side'],['brick','bricks'],['web','cobweb']
 ]);
 const itemNames={apple_golden:'golden_apple',fish_cod_raw:'cod',fish_cod_cooked:'cooked_cod',fish_salmon_raw:'salmon',fish_salmon_cooked:'cooked_salmon',porkchop_raw:'porkchop',porkchop_cooked:'cooked_porkchop',beef_raw:'beef',beef_cooked:'cooked_beef',chicken_raw:'chicken',chicken_cooked:'cooked_chicken'};

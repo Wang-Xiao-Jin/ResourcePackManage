@@ -159,6 +159,93 @@ function translationNames(namespace,dictionary){
   return names;
 }
 
+// Browsing accepts loose aliases. File rewrites require a unique identifier on both sides.
+const legacyBlocks=new Map([
+  ['grass','grass_block'],['tallgrass_grass','short_grass'],['tallgrass_fern','fern'],
+  ['stonebrick','cobblestone'],['stone_stone','stone'],['stairs_wood','oak_stairs'],
+  ['fence','oak_fence'],['fence_gate','oak_fence_gate'],['web','cobweb'],['brick','bricks']
+]);
+const materials=new Map([['cloth','wool'],['stained_glass','stained_glass'],['stained_glass_pane','stained_glass_pane'],
+  ['stained_hardened_clay','terracotta'],['concrete','concrete'],['concrete_powder','concrete_powder'],['carpet','carpet']]);
+function translationIdentity(key){
+  const modern=/^(block|item|entity)\.minecraft\.([a-z0-9_]+)$/.exec(key);
+  if(modern)return modern[1]+':'+(modern[1]==='block'&&modern[2]==='grass'?'short_grass':modern[2]);
+  const legacy=/^(tile|item|entity)\.(.+)\.name$/.exec(key);
+  if(!legacy)return;
+  let kind=legacy[1]==='tile'?'block':legacy[1],id=identifier(legacy[2]);
+  const [group,variant]=legacy[2].split('.').map(identifier);
+  if(kind==='block'){
+    const rock=/^stone_(granite|diorite|andesite)(_smooth)?$/.exec(id);
+    const wood=/^(wood_slab|wood|log|leaves|sapling)_(.+)$/.exec(id);
+    if(legacyBlocks.has(id))id=legacyBlocks.get(id);
+    else if(rock)id=(rock[2]?'polished_':'')+rock[1];
+    else if(wood)id=(wood[2]==='big_oak'?'dark_oak':wood[2])+'_'+(wood[1]==='wood'?'planks':wood[1]==='wood_slab'?'slab':wood[1]);
+    else if(variant&&materials.has(group))id=(variant==='silver'?'light_gray':variant)+'_'+materials.get(group);
+    else if(id.startsWith('stairs_wood_'))id=id.slice('stairs_wood_'.length)+'_stairs';
+  }else if(kind==='item'){
+    const equipment=/^(sword|pickaxe|hatchet|hoe|shovel|helmet|chestplate|leggings|boots)_(wood|leather|stone|iron|gold|diamond)$/.exec(id);
+    if(equipment){
+      const material=equipment[2]==='wood'?'wooden':equipment[2]==='gold'?'golden':equipment[2];
+      id=material+'_'+(equipment[1]==='hatchet'?'axe':equipment[1]);
+    }else if(id.startsWith('door_')){
+      id=id.slice(5)+'_door';
+      kind='block';
+    }else if(id.startsWith('boat_'))id=id.slice(5)+'_boat';
+    else if(id==='apple_gold')id='golden_apple';
+  }
+  return kind+':'+id;
+}
+function translationLinks(from,to){
+  const original=fromSnapshots(from).get('minecraft')??new Map();
+  const target=fromSnapshots(to).get('minecraft')??new Map();
+  const targetFiles=Object.values(to??{}).map(snapshot=>snapshot.template);
+  function index(dictionary){
+    const names=new Map();
+    for(const key of dictionary.keys()){
+      const name=translationIdentity(key);
+      if(name)names.set(name,names.has(name)?null:key);
+    }
+    return names;
+  }
+  const sourceIndex=index(original),targetIndex=index(target);
+  return key=>{
+    if(targetFiles.some(file=>Object.hasOwn(file,key)))return key;
+    const name=translationIdentity(key);
+    if(!name||sourceIndex.get(name)!==key)return;
+    const other=targetIndex.get(name);
+    if(other&&!original.has(other))return other;
+  };
+}
+
+// A normal JSON parse would silently keep the last occurrence of a duplicate translation.
+function languageEntries(bytes,path){
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes),entries=new Map();
+  const add=(key,value)=>entries.set(key,entries.has(key)?null:value);
+  if(/\.json$/i.test(path)){
+    const object=JSON.parse(text);
+    if(!object||Array.isArray(object)||typeof object!=='object'||Object.values(object).some(value=>typeof value!=='string'))
+      throw new TypeError('Invalid translation dictionary');
+    for(const [,token,colon] of text.matchAll(/("(?:\\.|[^"\\])*")\s*(:?)/g)){
+      if(!colon)continue;
+      const key=JSON.parse(token);
+      add(key,object[key]);
+    }
+    return entries;
+  }
+  for(const line of text.split(/\r\n|\r|\n/)){
+    if(!line.trim()||line.trimStart().startsWith('#'))continue;
+    const separator=line.indexOf('=');
+    if(separator<1)throw new TypeError('Invalid translation line');
+    const value=line.slice(separator+1);
+    add(line.slice(0,separator),path.startsWith('texts/')?value.replace(/\s*##.*$/,''):value);
+  }
+  return entries;
+}
+function samePlaceholders(value,target){
+  const tokens=text=>(text.match(/%(?:\d+\$)?[\d.]*[A-Za-z%]|%\d+|\{\d+\}/g)??[]).join('\n');
+  return tokens(value)===tokens(target);
+}
+
 function indexTranslations(dictionaries){
   const byNamespace=new Map();
   for(const [namespace,dictionary] of dictionaries)byNamespace.set(namespace,translationNames(namespace,dictionary));
@@ -234,4 +321,4 @@ function compileNames(dictionaries,resources,owners){
   };
 }
 
-module.exports={readLanguages,archiveLabels};
+module.exports={readLanguages,archiveLabels,translationLinks,languageEntries,samePlaceholders};
