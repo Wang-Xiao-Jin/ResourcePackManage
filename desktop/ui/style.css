@@ -419,8 +419,9 @@ input[type=checkbox]{accent-color:var(--accent);cursor:pointer;margin:0}
 }
 .release-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.65fr);grid-template-rows:minmax(0,1fr);gap:8px;height:240px;min-height:80px}
 #families,#releases{overflow:auto;display:flex;flex-direction:column;gap:3px;padding-right:4px}
-#families button,#releases button{flex:none;justify-content:space-between;min-height:26px;font-size:12px;border-color:transparent;background:transparent}
-#families button:hover,#releases button:hover{background:var(--wash)}
+#families button,#releases button:not(.primary){flex:none;justify-content:space-between;min-height:26px;font-size:12px;border-color:transparent;background:transparent}
+#families button:hover,#releases button:not(.primary):hover{background:var(--wash)}
+#releases button.primary{flex:none;margin-top:7px;min-height:32px;height:auto;padding:6px 10px;white-space:normal;line-height:1.4;justify-content:center}
 #families button[aria-pressed=true],#releases button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:600}
 .uncached small{color:var(--muted);font-size:10.5px}
 

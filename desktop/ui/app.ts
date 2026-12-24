@@ -862,7 +862,17 @@ const right=()=>{versions.replaceChildren(...matches.filter(id=>versionGroup(id)
     button.classList.toggle('uncached',!cached);button.append(hint);
   }else if(menu.status&&versionEdition(id)==='java')markVersion(button,versionText(id));
   return button;
-}));versions.scrollTop=0;if(!matches.length){versions.textContent=t(menu.catalog&&pickerEdition==='netease'?'graph.configureNetease':'project.noMatchingVersions');if(menu.catalog&&pickerEdition==='netease')versions.append(option(t('graph.versionSources'),false,()=>{closePicker();openSourceCenter('netease');}));}};
+}));
+versions.scrollTop=0;
+if(matches.length)return;
+const configure=menu.catalog&&pickerEdition==='netease';
+versions.textContent=t(configure?'graph.configureNetease':'project.noMatchingVersions');
+if(!configure)return;
+const button=document.createElement('button');
+button.type='button';button.className='primary';button.textContent=t('graph.versionSources');
+button.onclick=()=>{closePicker();openSourceCenter('netease');};
+versions.append(button);
+};
  families.replaceChildren(...groups.map(name=>{const activate=()=>{clearTimeout(timer);family=name;for(const child of Array.from(families.children))child.setAttribute('aria-pressed',String(child.textContent===name));right();};const button=option(name,name===family,activate);button.onpointerenter=event=>{clearTimeout(timer);const edge=versions.getBoundingClientRect(),distance=edge.left-lastPoint.x,progress=distance>0?(event.clientX-lastPoint.x)/distance:0;const safe=progress>0&&progress<=1&&event.clientY>=lastPoint.y+(edge.top-lastPoint.y)*progress&&event.clientY<=lastPoint.y+(edge.bottom-lastPoint.y)*progress;timer=window.setTimeout(activate,safe?350:100);};return button;}));right();place();}
 function bindRelease(id:string,menu:ReleaseMenu){
   const button=element<HTMLButtonElement>(id);
