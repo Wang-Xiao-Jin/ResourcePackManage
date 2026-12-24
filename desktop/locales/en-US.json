@@ -1078,6 +1078,7 @@
   "resource.browserImported": "Copied to {path}",
   "resource.browserMore": "Load more",
   "resource.flat": "Flatten",
+  "project.newWindow": "New window",
   "resource.flatHint": "Show files in this folder and all subfolders",
   "resource.allFiles": "All resources",
   "resource.fileType": "File type",

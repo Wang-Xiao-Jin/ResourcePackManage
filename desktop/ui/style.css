@@ -89,6 +89,13 @@ input,textarea,pre,.value,#panel-body{user-select:text}
 }
 .topbar-left,.topbar-right{display:flex;align-items:center;gap:8px;min-width:0}
 .topbar-right{justify-content:flex-end}
+#new-window,#close-project{flex:none;white-space:nowrap;gap:5px}
+#new-window svg{width:14px;height:14px}
+#close-project:hover{border-color:var(--danger);color:var(--danger)}
+@media(max-width:1280px){
+  .app-topbar{grid-template-columns:minmax(0,1fr) auto auto}
+  #new-window span[data-i18n]{display:none}
+}
 .brand-btn{
   height:28px;min-height:28px;padding:0 8px 0 6px;border:1px solid transparent;
   border-radius:7px;background:transparent;color:var(--ink);gap:7px;flex:none;
@@ -1802,6 +1809,8 @@ body.resource-resizing,body.resource-resizing *{user-select:none!important}
 .studio-page-module[data-page-module=categories]>nav{height:100%;border:0!important}
 .studio-page-module>.pi-card .pi-card-head:has(>strong:only-child){display:none}
 @media(max-width:980px){
+  #close-project span[data-i18n]{display:none}
+  .topbar-nav .nav-pill>span[data-i18n]{display:none}
   .pack-info-shell,.pi-grid-2,.pi-grid-3{grid-template-columns:1fr}
   .app-topbar{grid-template-columns:minmax(0,1fr) auto auto;padding:0 8px;gap:6px}
   .topbar-nav{justify-self:center}

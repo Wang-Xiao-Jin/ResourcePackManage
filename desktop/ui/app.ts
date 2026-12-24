@@ -223,7 +223,11 @@ function drawEntries(){
     name.textContent=item.name;
     const verCount=item.versions&&item.versions>1?t('home.versionCount',{count:item.versions}):'';
     detail.textContent=`Java ${item.version}${verCount} · ${item.root}`;
-    row.append(name,detail);row.onclick=()=>void task(()=>openResult('reopen',item.root));
+    row.append(name,detail);row.onclick=()=>void task(async()=>{
+      if(current?.root===item.root){showPack(current,false);return;}
+      if(current){await request('newWindow','reopen',item.root);return;}
+      await openResult('reopen',item.root);
+    });
     const ops=document.createElement('div');ops.className='entry-ops';
     const openDir=document.createElement('button');openDir.type='button';openDir.textContent=t('dialog.texture.directory');openDir.title=t('home.openProjectDirectory');
     openDir.onclick=e=>{e.stopPropagation();void task(async()=>{await request('revealPath',item.root);});};
@@ -996,7 +1000,6 @@ function targets(){
   element<HTMLButtonElement>('convert').disabled=!available.length||!choices.includes(current?.version||'');
 }
 async function loadVersions(){const data=await request<Catalog>('releases');choices=data.convertible;ids=[...new Set([...data.projectIds,...builtInVersions.map(profile=>profile.id).reverse()])];latest=ids.includes(data.latest)?data.latest:ids[0]??'';if(!picker.hidden)renderPicker();targets();text('catalog-status',()=>t('project.releaseCatalog',{source:t(data.offline?'settings.clients.offlineCatalog':'settings.clients.officialCatalog'),version:latest,suffix:choices.includes(latest)?'':t('project.conversionUnverified')}));}
-element('new').addEventListener('click',()=>{void loadVersions().catch(error=>text('catalog-status',String(error)));});element('import').addEventListener('click',()=>{void loadVersions().catch(error=>text('catalog-status',String(error)));});
 click('versions',async()=>{await loadVersions();await versionCatalog('java',true);if(!picker.hidden)renderPicker();});
 click('download',async()=>{
   const id=field('version').value,row=pickerSources.get(id);
@@ -3261,6 +3264,8 @@ function initWorkspaceMode(mode:typeof currentWorkspaceMode){
 }
 function syncWorkspaceNavigation(){
   const library=currentScreenId==='library',hasProject=Boolean(current);
+  element('close-project').hidden=!hasProject;
+  document.title=current?current.name+' · '+t('appTitle'):t('appTitle');
   document.querySelector<HTMLElement>('#library .project-head')!.hidden=!hasProject||currentWorkspaceMode==='draw';
   element('active').hidden=!hasProject||!library;
   element('home').setAttribute('aria-pressed',String(currentScreenId==='landing'));
@@ -3381,9 +3386,19 @@ function inferReferenceVersion(profiles:ReleaseProfile[],format:number|number[]|
 }
 async function draft(mode:boolean,seed?:DraftSeed){if(!seed)await request('reset');await registryReady;importing=mode;text('draft-title',draftTitle);element('import-tools').hidden=!mode;field('name').value=seed?.name??'';field('description').value=seed?.description??'';selected(latest||builtInVersions.at(-1)?.id||'1.21.3');if(mode&&seed?.source)selectPackFormat(seed.format,seed.referenceVersion);text('source-info',seed?.source||(()=>t('project.notSelected')));text('target',seed?.location||(()=>t('project.notSelected')));screen('draft');field('name').focus();if(seed)void loadVersions().catch(error=>text('catalog-status',String(error)));}
 async function openResult(action:string,value:string){await changeProject(async()=>{const result=await request<PackView|DraftSeed|null>(action,value);if(!result)return;if('draft' in result)await draft(result.importing,result);else showPack(result);});}
-click('new',()=>draft(false));click('import',()=>draft(true));click('home',async()=>{screen('landing');await dashboard();});element('active').onclick=()=>{if(!busy&&current)showPack(current,false);};
+type WindowStart='home'|'new'|'import'|'opening';
+async function startPage(mode:WindowStart){
+  if(mode==='home')return;
+  if(mode==='opening'){screen('opening');return;}
+  void loadVersions().catch(error=>text('catalog-status',String(error)));
+  await draft(mode==='import');
+}
+click('new-window',()=>request<void>('newWindow','home'));
+for(const [id,mode] of [['new','new'],['import','import'],['open','opening']] as const){
+  click(id,()=>current?request<void>('newWindow',mode):startPage(mode));
+}
+click('home',async()=>{screen('landing');await dashboard();});element('active').onclick=()=>{if(!busy&&current)showPack(current,false);};
 for(const mode of ['file','folder'])click('open-'+mode,()=>openResult('open',mode));
-click('open',async()=>screen('opening'));
 element('retry-location').onclick=()=>element('location').click();
 for(const kind of ['folder','zip'])click('source-'+kind,async()=>{const data=await request<SourceView|null>('source',kind);if(!data)return;const fmtLabel=Array.isArray(data.format)?data.format.join('.'):(data.format??t('status.unknown'));text('source-info',t('project.sourceSummary',{path:data.path,count:data.count,format:fmtLabel}));field('description').value=data.description??'';if(!field('name').value)field('name').value=data.path.split(/[\\/]/).pop()!.replace(/\.zip$/i,'');selectPackFormat(data.format,data.referenceVersion);});
 click('location',async()=>{const value=await request<string|null>('location');if(value){text('target',value);if(!field('name').value)field('name').value=value.split(/[\\/]/).pop()!;}});
@@ -3636,7 +3651,7 @@ document.addEventListener('click',e=>{
   const more=document.getElementById('project-more') as HTMLDetailsElement|null;
   if(more?.open&&!(e.target as HTMLElement|null)?.closest?.('#project-more'))more.open=false;
 });
-for(const id of ['template-settings','verify-output','close-project']){
+for(const id of ['template-settings','verify-output']){
   document.getElementById(id)?.addEventListener('click',()=>{const more=document.getElementById('project-more') as HTMLDetailsElement|null;if(more)more.open=false;});
 }
 click('close-project',()=>changeProject(async()=>{
@@ -3650,8 +3665,7 @@ click('close-project',()=>changeProject(async()=>{
   resourceDock?.destroy();resourceDock=null;resourceDockContext='';thumbCache.clear();invalidateSourceThumbnails();
   window.pixelEditor?.resetTabs();
   clearResourcePreview();resetInspector();textureProjects.clear();
-  if(workspaceModes[currentWorkspaceMode].project)setWorkspaceMode('draw');
-  else setWorkspaceMode(currentWorkspaceMode);
+  setWorkspaceMode('manage');
 }));
 element('mode-manage').onclick=()=>setWorkspaceMode('manage');
 element('mode-draw').onclick=()=>setWorkspaceMode('draw');
@@ -5418,5 +5432,10 @@ StudioPages.init(element('landing'),'landing');
   });
 })();
 syncStatusHint();
-void task(async()=>{const [data]=await Promise.all([request<PackView|null>('initial'),dashboard()]);if(data)showPack(data);});
+void task(async()=>{
+  const [data]=await Promise.all([request<PackView|{startup:WindowStart}|null>('initial'),dashboard()]);
+  if(!data)return;
+  if('startup' in data)await startPage(data.startup);
+  else showPack(data);
+});
 })();

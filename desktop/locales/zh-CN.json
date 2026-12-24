@@ -1091,6 +1091,7 @@
   "resource.browserImported": "已复制到 {path}",
   "resource.browserMore": "加载更多",
   "resource.flat": "平铺",
+  "project.newWindow": "新窗口",
   "resource.flatHint": "直接显示当前目录和所有子目录中的文件",
   "resource.allFiles": "全部资源",
   "resource.fileType": "文件类型",

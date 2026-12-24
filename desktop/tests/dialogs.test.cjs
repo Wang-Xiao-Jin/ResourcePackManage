@@ -181,7 +181,7 @@ test('主进程确认只接收主框架的匹配响应，关闭取消挂起请�
   const frame={},sent=[],listeners=new Map();
   const owner={isDestroyed:()=>false,webContents:{mainFrame:frame,isDestroyed:()=>false,send:(...args)=>sent.push(args)}};
   const native=[];
-  const functions=between(main,'let confirmationReady','let window, tray=');
+  const functions=between(main,'let confirmationReady','let project,projectVersion,projectKey');
   const handlers=between(main,"ipcMain.on('business-confirm-ready'","ipcMain.handle('workbench'");
   const {confirmBusiness,cancelConfirmations}=evaluate(`${functions}${handlers}({confirmBusiness,cancelConfirmations});`,{
     window:owner,t:key=>key,closeRequested:false,allowClose:false,rendererUnavailable:false,

@@ -10,6 +10,57 @@ const {decode}=require('../texture-project.cjs');
 const {encodePng}=require('../tools/codec.cjs');
 const Zip=require('adm-zip');
 
+test('独立窗口隔离项目，退出项目后仍能平铺和搜索归档', {timeout:45000},async context=>{
+  const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-windows-'));
+  const profile=path.join(fixture,'profile'),first=path.join(fixture,'first'),second=path.join(fixture,'second');
+  await core.create({root:first,name:'Alpha',version:'1.21.3'});
+  await core.create({root:second,name:'Beta',version:'1.21.4'});
+  const app=await launchWorkbench(profile,first,{sourceApp:true,offline:true,skipCloseGuard:false});
+  context.after(async()=>{
+    await app.close();
+    await fs.rm(fixture,{recursive:true,force:true});
+  });
+  const a=await app.firstWindow();
+  a.setDefaultTimeout(8000);
+  await a.waitForFunction(()=>document.getElementById('project-name')?.textContent==='Alpha');
+  const other=app.waitForEvent('window');
+  await a.locator('#new-window').click();
+  const b=await other;
+  await b.waitForLoadState('load');
+  b.setDefaultTimeout(8000);
+  await b.locator('main:not([aria-busy]) #landing').waitFor();
+  const pick=directory=>app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},directory);
+  await pick(second);
+  await b.locator('#open').click();
+  await b.locator('#open-folder').click();
+  await b.waitForFunction(()=>document.getElementById('project-name').textContent==='Beta');
+  const project=page=>page.evaluate(async()=>(await window.studio.refresh()).value.name);
+  assert.equal(await project(a),'Alpha');
+  assert.equal(await project(b),'Beta');
+  await a.evaluate(root=>window.studio.newWindow('reopen',root),second);
+  assert.equal(app.windows().length,2);
+  await a.locator('#close-project').click();
+  await a.locator('#browse-tools').waitFor();
+  assert.equal(await project(b),'Beta');
+  const archive=path.join(fixture,'sample.zip'),zip=new Zip();
+  zip.addFile('assets/demo/models/item/stone.json',Buffer.from('{}'));
+  zip.addFile('assets/another/models/block/brick.json',Buffer.from('{}'));
+  zip.writeZip(archive);
+  await pick(archive);
+  await a.locator('#browse-archive').click();
+  await a.locator('.rb-namespace option[value="demo"]').waitFor({state:'attached'});
+  await a.locator('.rb-flat').click();
+  assert.equal(await a.locator('[data-resource-key]').count(),2);
+  await a.locator('.rb-search').fill('stone');
+  await a.waitForFunction(()=>document.querySelectorAll('[data-resource-key]').length===1);
+  await a.waitForFunction(()=>document.querySelector('.rb-graph-results [role=status]')?.textContent===window.i18n.t('graph.resultCount',{count:1}));
+  assert.equal(await a.locator('[data-resource-key]').getAttribute('data-resource-key'),'assets/demo/models/item/stone.json');
+  const closed=a.waitForEvent('close');
+  await (await app.browserWindow(a)).evaluate(win=>win.close());
+  await closed;
+  assert.equal(await project(b),'Beta');
+});
+
 test('基岩模板来源读取中切库，返回后能显示归档模板', {timeout:30000},async context=>{
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-bedrock-gallery-'));
   const app=await launchWorkbench(profile,undefined,{sourceApp:true,offline:true});
@@ -128,7 +179,12 @@ test('源码工作台独立创作、项目笔记和变体定位', {timeout:90000
     await fs.mkdir(language,{recursive:true});
     await fs.writeFile(path.join(language,'zh_cn.json'),JSON.stringify({'fixture.sample':'Plain'}));
     app=await launchWorkbench(profile,undefined,{sourceApp:true,offline:true});
-    const page=await app.firstWindow(),click=id=>page.locator(`#${id}`).click();
+    const page=await app.firstWindow(),click=async id=>{
+      const item=page.locator(`#${id}`);
+      const menu=page.locator('.wb-menu-item').filter({has:item});
+      if(await menu.count())await menu.locator('.wb-menu-trigger').click();
+      await item.click();
+    };
     page.setDefaultTimeout(6000);
     await page.locator('#landing').waitFor();
     assert.equal(await page.locator('#mode-mc-lang').isHidden(),true);
@@ -193,7 +249,7 @@ test('源码工作台独立创作、项目笔记和变体定位', {timeout:90000
     assert.equal(modelNotes.ok,true);
     assert.equal(modelNotes.value.notes[0].body,'Model part note');
     const manifest=JSON.parse(await fs.readFile(path.join(modelFolder,'model.project.json'),'utf8'));
-    assert.ok(manifest.models[0].notes.startsWith('notes/'));
+    assert.ok(manifest.models[0].notes.startsWith('.rpm-projects/notes/'));
     await page.evaluate(sessionId=>window.workbench.models.close({sessionId}),savedModel.value.sessionId);
     const reopenedModelNotes=await page.evaluate(async ({projectDir,entryId})=>{
       const models=window.workbench.models;
@@ -289,6 +345,7 @@ test('源码工作台独立创作、项目笔记和变体定位', {timeout:90000
       {id:'template-copy',body:'Template copy',targets:[templateRef],createdAt:stamp,updatedAt:stamp},
     ]});
     await fullTemplate.click();
+    await page.locator('#resource-browser-dock [data-dock-panel="template-full"] .rb-flat').click();
     await page.locator(`#resource-browser-dock [data-dock-panel="template-full"] [data-resource-key="${templateKey}"]`).click();
     await click('resource-project-notes');
     await notes.locator('textarea').waitFor();
@@ -299,11 +356,12 @@ test('源码工作台独立创作、项目笔记和变体定位', {timeout:90000
       {id:'removed-texture',reasonCode:'fixture',sourceRef:crossVariant,targetRef:removed,ruleRevision:'fixture',status:'open'},
     ]}));
     await click('pack-project-notes');
-    await notes.getByRole('button',{name:'目标缺失',exact:true}).waitFor();
+    const markerTarget=notes.locator('.project-notes-target').filter({hasText:'重绑至当前目标'});
+    await markerTarget.getByRole('button',{name:'目标缺失',exact:true}).waitFor();
     await notes.getByRole('combobox',{name:'标注状态'}).selectOption('resolved');
     await page.waitForFunction(()=>document.querySelector('.project-notes-content select')?.value==='resolved');
     await notes.getByRole('button',{name:'重绑至当前目标',exact:true}).click();
-    await notes.getByRole('button',{name:'目标缺失',exact:true}).waitFor({state:'hidden'});
+    await markerTarget.getByRole('button',{name:'目标缺失',exact:true}).waitFor({state:'hidden'});
     const [rebound]=(await core.readProjectNotes(pack)).markers;
     assert.equal(rebound.status,'resolved');
     assert.equal(rebound.targetRef.sourceId,source.id);
@@ -316,12 +374,15 @@ test('源码工作台独立创作、项目笔记和变体定位', {timeout:90000
     const standalonePreview=await page.locator('#format-preview').textContent();
     assert.equal(standalonePreview,'Bold Red');
     await click('mode-mc-lang');await page.locator('#mc-lang-view').waitFor();
-    await page.locator('#mc-lang-namespace').selectOption('fixture');
+    await page.locator('#mc-lang-namespace').fill('fixture');
+    await page.locator('#mc-lang-namespace').press('Enter');
     const row=page.locator('[data-lang-key="fixture.sample"]');
     await row.locator('textarea').fill(formatted);
     assert.equal(await row.locator('.mclang-inline-preview').textContent(),standalonePreview);
-    await page.locator('#project-more summary').click();
     await click('close-project');
+    await page.getByRole('button',{name:'放弃修改',exact:true}).click();
+    await page.locator('#browse-tools').waitFor();
+    await page.locator('#mode-draw').click();
     await page.locator('#ed-canvas').waitFor();
     assert.equal(await page.locator('#mode-mc-lang').isHidden(),true);
     assert.equal(await page.evaluate(()=>window.pixelEditor.activeKey()),key);

@@ -366,9 +366,10 @@ test('兼容项目请求同名参考贴图时使用已关联的真实本地模�
   zip.addFile(key,bytes);zip.writeZip(archive);
   const source=ts.createSourceFile('main.cjs',readFileSync(path.join(__dirname,'../main.cjs'),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
   const names=['readTemplateSources','missingTemplateTab','templateSource','templateImage'];
-  const template=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&names.includes(node.name?.text));
+  const template=[];
   let action;
   function visit(node){
+    if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.text))template.push(node);
     if(ts.isMethodDeclaration(node)&&node.name.getText(source)==='reference')action=node;
     ts.forEachChild(node,visit);
   }
