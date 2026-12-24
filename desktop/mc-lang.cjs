@@ -6,7 +6,9 @@ const {parseLangFile,serializeLangFile,versionFeatures}=require('./version-rules
 const digest=bytes=>createHash('sha1').update(bytes).digest('hex');
 const limit=4*1024*1024;
 function validate(version,lang,namespace='minecraft',allowCompatible=false){
-  if(typeof version!=='string'||typeof lang!=='string'||!(allowCompatible&&version===compatibleVersion)&&!/^\d+(?:\.\d+){1,3}$/.test(version)||!/^[a-z]{2,3}(?:_[a-z0-9]{2,8}){1,3}$/.test(lang))throw localizedError('mcLang.invalid');
+  if(typeof version!=='string'||typeof lang!=='string'||!(allowCompatible&&version===compatibleVersion)&&
+    (!/^(?:[abc]?|inf-|rd-)\d[\w.+-]*(?: [\w.+-]+)*$/i.test(version)||version.endsWith('.'))||
+    !/^[a-z]{2,3}(?:_[a-z0-9]{2,8}){1,3}$/.test(lang))throw localizedError('mcLang.invalid');
   try{core.validateNamespace(namespace);}catch{throw localizedError('mcLang.invalid');}
 }
 function parse(text,format){
@@ -25,10 +27,41 @@ async function download(fetcher,url,spec,max){
   if(size!==spec.size||digest(bytes)!==spec.sha1)throw localizedError('official.error.checksumMismatch');
   return bytes;
 }
-function createMcLang(directory,official,fetcher){
+function createMcLang(directory,official,fetcher,onChange){
   const pending=new Map(),offline=new Set();
   const location=(version,lang)=>path.join(directory,version,lang+'.json');
   async function cached(version,lang){validate(version,lang);try{return JSON.parse(await fs.readFile(location(version,lang),'utf8'));}catch(error){if(error.code==='ENOENT')return null;throw error;}}
+  async function store(version,lang,{bytes,rev,source,format,availableLangs=[]}){
+    const file=location(version,lang);
+    const snapshot={template:parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes),format),rev,source,updatedAt:new Date().toISOString(),format,availableLangs};
+    await fs.mkdir(path.dirname(file),{recursive:true});const temp=file+'.'+randomUUID()+'.tmp';
+    try{await fs.writeFile(temp,JSON.stringify(snapshot),{flag:'wx'});await fs.rename(temp,file);}finally{await fs.rm(temp,{force:true});}
+    offline.delete(file);
+    onChange?.(version,lang);
+    return {...snapshot,offline:false};
+  }
+  function schedule(file,operation,work){
+    const previous=pending.get(file);
+    if(previous?.operation===operation)return previous.promise;
+    if(previous){
+      const next=()=>schedule(file,operation,work);
+      return previous.promise.then(next,next);
+    }
+    const promise=work().finally(()=>pending.delete(file));
+    pending.set(file,{operation,promise});
+    return promise;
+  }
+  function install(version,lang,entry,load){
+    const file=location(version,lang);
+    return schedule(file,'install:'+entry.rev,async()=>{
+      const old=await cached(version,lang).catch(error=>{if(!(error instanceof SyntaxError))throw error;});
+      if(old?.rev===entry.rev&&old.format===entry.format&&old.template){
+        offline.delete(file);
+        return old;
+      }
+      return store(version,lang,{...entry,bytes:await load()});
+    });
+  }
   async function refresh(version,lang,confirmed){
     const old=await cached(version,lang),file=location(version,lang);let bytes,source,rev,format,availableLangs=[];
     try{
@@ -37,7 +70,7 @@ function createMcLang(directory,official,fetcher){
         let jar=await official.localClient(version);
         if(!jar){const {clientSpec,offline:unavailable}=await official.languageDescription(version);if(unavailable)throw localizedError('mcLang.offline');if(!clientSpec||!Number.isSafeInteger(clientSpec.size)||clientSpec.size<1||!/^[a-f0-9]{40}$/.test(clientSpec.sha1)||new URL(clientSpec.url).protocol!=='https:')throw localizedError('official.error.invalidClientSpec');if(!confirmed)return {needsClientDownload:true,clientSize:clientSpec.size};jar=await official.languageClient(version,clientSpec);}
         const zip=new Zip(jar.bytes);
-        const entry=zip.getEntry('assets/minecraft/lang/en_us.json')??zip.getEntries().find(item=>/^assets\/minecraft\/lang\/en_us\.lang$/i.test(item.entryName));
+        const entry=zip.getEntry('assets/minecraft/lang/en_us.json')??zip.getEntries().find(item=>/^(?:assets\/minecraft\/)?lang\/en_us\.lang$/i.test(item.entryName));
         if(!entry||entry.header.size>limit)throw localizedError('mcLang.missing');
         bytes=entry.getData();format=entry.entryName.toLowerCase().endsWith('.lang')?'lang':'json';source='client';rev=jar.sha1+':'+entry.entryName;
       }else{
@@ -53,20 +86,41 @@ function createMcLang(directory,official,fetcher){
         const host=transport==='bmclapi'?'https://bmclapi2.bangbang93.com/assets':'https://resources.download.minecraft.net';
         bytes=await download(fetcher,`${host}/${String(rev).slice(0,2)}/${rev}`,{size:spec.size,sha1:rev},limit);
       }
-      const snapshot={template:parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes),format),rev,source,updatedAt:new Date().toISOString(),format,availableLangs};
-      await fs.mkdir(path.dirname(file),{recursive:true});const temp=file+'.'+randomUUID()+'.tmp';
-      try{await fs.writeFile(temp,JSON.stringify(snapshot),{flag:'wx'});await fs.rename(temp,file);}finally{await fs.rm(temp,{force:true});}
-      offline.delete(file);return {...snapshot,offline:false};
+      return await store(version,lang,{bytes,rev,source,format,availableLangs});
     }catch(error){if(!old)throw error;offline.add(file);return {...old,offline:true};}
   }
-  function update(version,lang,confirmed=false){validate(version,lang);const key=location(version,lang);if(pending.has(key))return pending.get(key);const job=refresh(version,lang,confirmed).finally(()=>pending.delete(key));pending.set(key,job);return job;}
+  function update(version,lang,confirmed=false){
+    validate(version,lang);
+    return schedule(location(version,lang),confirmed?'confirmed':'update',()=>refresh(version,lang,confirmed));
+  }
   async function open(ctx,namespace,lang){
-    validate(ctx.version,lang,namespace,true);
+    const version=ctx.gameVersion??ctx.version,bedrock=ctx.edition==='bedrock';
+    validate(bedrock?compatibleVersion:version,lang,namespace,true);
     const compatible=ctx.version===compatibleVersion,vanilla=namespace==='minecraft'&&!compatible;
-    const snapshot=vanilla?await cached(ctx.version,lang):null;
-    const stem=`assets/${namespace}/lang/`;
     const mixed=lang.replace(/_([^_]+)$/u,(_,region)=>'_'+region.toUpperCase());
-    const features=compatible?(await core.readPackInfo(ctx.root,ctx.version)).versionFeatures:versionFeatures(ctx.version);
+    if(bedrock){
+      if(namespace!=='minecraft')throw localizedError('mcLang.invalid');
+      const files=(ctx.reader?.keys??[]).filter(key=>/^texts\/[\w-]+\.lang$/i.test(key));
+      const key=files.find(path=>path.toLowerCase()===`texts/${lang}.lang`)??`texts/${mixed}.lang`;
+      const packLayers=ctx.reader?.languageLayers??(ctx.reader?[ctx.reader]:[]);
+      const entries=new Map(),revisions=[];
+      for(const pack of [...packLayers].reverse()){
+        const file=pack.keys.find(path=>path.toLowerCase()===key.toLowerCase());
+        if(!file)continue;
+        const bytes=await pack.read(file,limit);
+        if(!bytes)continue;
+        revisions.push(digest(bytes));
+        for(const [id,value] of Object.entries(parseLangFile(String(bytes))))entries.set(id,value.split(/\t*##/,1)[0].trimEnd());
+      }
+      const layers=await core.readTextLayers(ctx.root,ctx.version,key);
+      const templateRev=revisions.length?digest(JSON.stringify([ctx.reader.notesRevision,revisions])):null;
+      return {key,format:'lang',template:Object.fromEntries(entries),templateRev,unavailable:ctx.issues?.map(issue=>issue.name),
+        source:templateRev?'pack':null,availableLangs:[...new Set(files.map(path=>path.slice(6,-5).toLowerCase()))],
+        overrides:layers.own?parseLangFile(layers.own.text):{},resourceRev:layers.own?.rev??null,sharedOverrides:{},sharedRev:null,sharedActive:false};
+    }
+    const snapshot=vanilla?await cached(version,lang):null;
+    const stem=`assets/${namespace}/lang/`;
+    const features=compatible?(await core.readPackInfo(ctx.root,ctx.version)).versionFeatures:versionFeatures(version);
     const preferred=features.legacyMixedCaseLang?mixed:lang;
     let fileFormat=snapshot?.format??(compatible&&!features.major?'json':features.langFormat);
     const read=async key=>namespace==='minecraft'?{key,layers:await core.readTextLayers(ctx.root,ctx.version,key)}:core.readOverlayTextLayers(ctx.root,ctx.version,key);
@@ -85,7 +139,7 @@ function createMcLang(directory,official,fetcher){
       }
     }
     const format=snapshot?.format??(!vanilla||layers.effective?fileFormat:null);
-    return {key,template:snapshot?.template??{},templateRev:snapshot?.rev??null,overrides:layers.own?parse(layers.own.text,fileFormat):{},sharedOverrides:layers.shared?parse(layers.shared.text,fileFormat):{},resourceRev:layers.own?.rev??null,sharedRev:layers.shared?.rev??null,sharedActive:layers.effective===layers.shared&&!!layers.shared,format,source:snapshot?.source??null,cachedAt:snapshot?.updatedAt??null,offline:vanilla&&offline.has(location(ctx.version,lang)),availableLangs:snapshot?.availableLangs??[]};
+    return {key,template:snapshot?.template??{},templateRev:snapshot?.rev??null,overrides:layers.own?parse(layers.own.text,fileFormat):{},sharedOverrides:layers.shared?parse(layers.shared.text,fileFormat):{},resourceRev:layers.own?.rev??null,sharedRev:layers.shared?.rev??null,sharedActive:layers.effective===layers.shared&&!!layers.shared,format,source:snapshot?.source??null,cachedAt:snapshot?.updatedAt??null,offline:vanilla&&offline.has(location(version,lang)),availableLangs:snapshot?.availableLangs??[]};
   }
   async function saveOverrides(ctx,namespace,lang,changes,templateRev,resourceRev,sharedRev,options={}){
     const view=await open(ctx,namespace,lang);
@@ -118,6 +172,6 @@ function createMcLang(directory,official,fetcher){
   }
   async function exportFull(ctx,namespace,lang,options){return (await exportFullFile(ctx,namespace,lang,options)).data;}
   async function readTemplate(version,lang){const data=await cached(version,lang);return data?{...data,offline:offline.has(location(version,lang))}:null;}
-  return {status:async(version,lang)=>{const data=await readTemplate(version,lang);if(!data)return null;const {rev,source,updatedAt,format,offline}=data;return {rev,source,updatedAt,format,offline};},readTemplate,update,open,saveOverrides,exportFull,exportFullFile};
+  return {status:async(version,lang)=>{const data=await readTemplate(version,lang);if(!data)return null;const {rev,source,updatedAt,format,offline}=data;return {rev,source,updatedAt,format,offline};},readTemplate,install,update,open,saveOverrides,exportFull,exportFullFile};
 }
 module.exports={createMcLang};

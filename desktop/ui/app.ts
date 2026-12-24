@@ -12,6 +12,7 @@ interface Window {studio:Record<string,(...args:unknown[])=>Promise<{ok:boolean;
   openDroppedTexture?:(file:File)=>Promise<LocalTexture>|null;
   onBeforeClose?:(callback:()=>Promise<void>)=>void;
   onRulePluginsChanged?:(callback:(result:RuleEditor.Reload)=>void)=>void;
+  onLanguageChanged?:(callback:(result:{version:string;lang:string})=>void)=>void;
   onSourceCatalogChunk?:(callback:(chunk:{requestId:string;edition:'java'|'bedrock'|'netease';done:boolean;loaded:number;total:number;offline:boolean;versions:unknown[]})=>void)=>void;
   onBusinessConfirm?:(callback:(options:{title:string;message:string;confirmLabel:string;danger:boolean})=>Promise<boolean>,cancel:()=>void)=>void;
 }}
@@ -453,7 +454,7 @@ async function downloadSettingsCatalogRow(item:CatalogSourceRow){
   try{
     const result=await request<CatalogSourceRow>('source:download',{ref:item.ref});
     if(result.reason)text('settings-download-message',t(`creator.source.${result.reason}`)||result.reason);
-    else text('settings-download-message',`${editionName(settingsEdition)} · ${catalogVersionLabel(item.ref,item)} · ${t('graph.cached')}`);
+    else text('settings-download-message',[`${editionName(settingsEdition)} · ${catalogVersionLabel(item.ref,item)} · ${t('graph.cached')}`,languageWarning(result.languageIssues)].filter(Boolean).join(' · '));
     await loadVersionCatalog(settingsEdition,false);
     await syncDownloads();
     drawAvailable();
@@ -611,7 +612,10 @@ function drawAvailable(){
   }));
   if(!matches.length&&clientIds.length)list.textContent=t('settings.clients.noMatches');
 }
-type Job={id:string;state:string;done:number;total:number;source:string;error:string};type Cached={id:string;size:number;status:string};type Downloads={settings:{source:string;custom:string;bedrockSource?:string;bedrockCustom?:string;neteaseMirror?:string};jobs:Job[];local:Cached[]};
+type Job={id:string;state:string;done:number;total:number;source:string;error:string;languageIssues?:LanguageIssue[]};type Cached={id:string;size:number;status:string};type Downloads={settings:{source:string;custom:string;bedrockSource?:string;bedrockCustom?:string;neteaseMirror?:string};jobs:Job[];local:Cached[]};
+function languageWarning(issues?:LanguageIssue[]){
+  return issues?.length?t('mcLang.downloadWarning',{detail:issues.map(item=>item.lang+' · '+item.message).join(' / ')}):'';
+}
 const downloadState=(code:string)=>({verified:t('settings.clients.verified'),queued:t('settings.clients.queued'),downloading:t('settings.clients.downloading'),verifying:t('settings.clients.verifying'),failed:t('settings.clients.failed'),complete:t('settings.clients.complete'),cancelled:t('settings.clients.cancelled'),unverified:t('settings.clients.unverified'),'verification-failed':t('settings.clients.verificationFailed')} as Record<string,string>)[code]??code;
 const downloadSource=(code:string)=>code==='auto'?t('settings.source.autoJava'):code==='official'?t('settings.officialSource'):code==='custom'?t('editor.mirror.custom'):code==='bmclapi'?'BMCLAPI':code;
 let downloads:Downloads={settings:{source:'official',custom:'',bedrockSource:'auto',bedrockCustom:'',neteaseMirror:''},jobs:[],local:[]};
@@ -638,7 +642,8 @@ function renderDownloads(){
  text('download-tray-label',active.length?(first?`${Math.floor(100*first.done/first.total)}%`:String(active.length)):'');
  const jobList=element('job-list');jobList.replaceChildren(...jobs.map(job=>{
    const detail=t('settings.clients.progress',{source:job.source?downloadSource(job.source):t('settings.clients.unassigned'),done:megabytes(job.done),total:job.total?megabytes(job.total):t('status.unknown'),error:job.error}).trimEnd();
-   const box=row(t('settings.clients.jobTitle',{id:job.id,status:downloadState(job.state)}),detail,activeJob(job)?[[t('dialog.cancel'),'cancel']]:job.state==='complete'?[]:[[t('settings.clients.retry'),'normal']],job.id);
+   const warning=languageWarning(job.languageIssues);
+   const box=row(t('settings.clients.jobTitle',{id:job.id,status:downloadState(job.state)}),[detail,warning].filter(Boolean).join(' · '),activeJob(job)?[[t('dialog.cancel'),'cancel']]:job.state==='complete'&&!warning?[]:[[t('settings.clients.retry'),'normal']],job.id);
    if(activeJob(job)){const bar=document.createElement('progress');if(job.total){bar.max=job.total;bar.value=job.done;}box.append(bar);}return box;
  }));if(!jobs.length)jobList.textContent=t('settings.clients.noJobs');
  renderCachedVersions(local);
@@ -1843,6 +1848,8 @@ async function ensureVersionSource(row:CatalogSourceRow):Promise<CatalogSourceRo
   }
   const downloaded=await request<CatalogSourceRow>('source:download',{ref:row.ref});
   if(downloaded.reason){text(currentScreenId==='draft'?'catalog-status':'notice',t('graph.unavailable'));return null;}
+  const warning=languageWarning(downloaded.languageIssues);
+  if(warning)text(currentScreenId==='draft'?'catalog-status':'notice',warning);
   const ready={...row,...downloaded,cached:true};
   pickerSources.set(catalogId(row.ref),ready);
   pickerCatalogs.delete(row.ref.edition);
@@ -1853,9 +1860,9 @@ element('version-source-download').onclick=()=>void task(async()=>{
   if(!ref){text('version-source-status',t('graph.chooseVersion'));return;}
   text('version-source-status',t('settings.clients.downloading'));
   const root=sourceSelect('version-source-root').value;
-  try{await request('source:download',{ref,root:root==='-'?undefined:root});pickerCatalogs.delete(sourceEdition() as VersionEdition);await loadSourceCenter();
+  try{const result=await request<CatalogSourceRow>('source:download',{ref,root:root==='-'?undefined:root});pickerCatalogs.delete(sourceEdition() as VersionEdition);await loadSourceCenter();
     const row=sourceCenterRows.find(item=>catalogSourceIdentity(item.ref)===catalogSourceIdentity(ref));
-    if(row?.cached)text('version-source-status',t('graph.cached'));
+    if(row?.cached)text('version-source-status',[t('graph.cached'),languageWarning(result.languageIssues)].filter(Boolean).join(' · '));
     else if(row?.reason)text('version-source-status',t(`creator.source.${row.reason}`));}
   catch(error){text('version-source-status',String(error));}
 });
@@ -1945,6 +1952,16 @@ element('version-source-clear-layers').onclick=()=>{
 window.studio?.onRulePluginsChanged?.(()=>{
   relationView.refresh();
   for(const panel of resourceBrowsers.values())panel.browser.refreshGraph();
+});
+window.studio?.onLanguageChanged?.(({version,lang})=>{
+  const projectVersion=current?.variantRefs?.find(ref=>ref.variantId===current?.version)?.targetGameVersion??current?.version;
+  for(const {tab,browser} of resourceBrowsers.values()){
+    const ref=tab.kind==='browse'||tab.state.sourceIds?.includes('official')?tab.state.officialRef:undefined;
+    const sourceVersion=ref?.gameVersion??browseSources.get(tab.state.sourceId)?.gameVersion??projectVersion;
+    if(sourceVersion===version&&ref?.edition!=='bedrock'||tab.kind==='template'&&tab.state.sourceIds?.some((id:string)=>id!=='official'))browser.refreshGraph();
+  }
+  if(currentScreenId==='resource-relations')relationView.refresh();
+  if(projectVersion===version&&currentWorkspaceMode==='mc-lang'&&!languageDraft.size&&field('mc-lang-code').value===lang)void languageAction('open');
 });
 const resourceInspector=element('inspector'),resourceDockHost=element('resource-browser-dock');
 let resourceDock:ReturnType<typeof WorkbenchDock.mount>|null=null,resourceDockContext='',lastPackBrowser='pack',lastActiveTemplateTabId='';
@@ -2152,7 +2169,7 @@ function updateResourceBrowser(panel:ResourcePanel,view:PackView){
           };
       }
     }
-    browser.update({rootPath:'',pathSource:t('resource.templatePathSource',{version:view.version}),available:index?.available,
+    browser.update({rootPath:'',pathSource:t('resource.templatePathSource',{version:config.sourceIds?.includes('official')&&config.officialRef?config.officialRef.gameVersion:view.version}),available:index?.available,
       loading:!index,emptyState,message:warning||undefined,entries:keys.map(key=>({key,kind:ResourceBrowser.kindFor(key)})),
       revision:JSON.stringify([locale,panel.request,Boolean(index),signature])});
   };
@@ -2936,7 +2953,8 @@ function mountResourceDock(view:PackView,identity:string,settings:ResourceTabSet
     title:tab=>{
       if(tab.kind==='inspector')return t('resource.inspector');
       const source=t(tab.kind==='pack'?'resource.browserPack':tab.state?.mode==='full'?'resource.browserTemplateFull':'resource.browserTemplate');
-      return tab.state?.title?`${source} · ${tab.state.title}`:source;
+      const ref=tab.state?.sourceIds?.includes('official')?tab.state.officialRef:undefined;
+      return [source,ref&&editionVersion(ref.edition,ref.gameVersion,ref.distribution),tab.state?.title].filter(Boolean).join(' · ');
     },
     content:createResourceBrowser,
     duplicate:tab=>({id:crypto.randomUUID(),kind:tab.kind,state:structuredClone(tab.state)}),
@@ -3129,7 +3147,7 @@ element('template-settings-save').onclick=async()=>{
   }catch(error){if(active()){tab.state.mode=prior.mode;tab.state.sourceIds=prior.sourceIds;tab.state.officialRef=prior.officialRef;text('template-settings-status',String(error));}}
   finally{templateSettingsSubmitting=false;unlock();if(active())renderTemplateSettings();}
 };
-type BrowseSource={id:string;name:string;keys:string[];roots?:string[];root?:string|null};
+type BrowseSource={id:string;name:string;keys:string[];roots?:string[];root?:string|null;gameVersion?:string};
 const browseRoot=element<HTMLSelectElement>('browse-root');
 const browseVersion=element<HTMLButtonElement>('browse-version');
 const downloadedRefs=new Map<string,CatalogSourceRef>();
@@ -3686,7 +3704,7 @@ click('creator-open-existing',async()=>{
 element('mode-pack-info').onclick=()=>setWorkspaceMode('pack-info');
 element('open-pack-info-btn').onclick=()=>setWorkspaceMode('pack-info');
 element('head-info-btn').onclick=()=>setWorkspaceMode('pack-info');
-type McLangView={key:string;template:Record<string,string>;overrides:Record<string,string>;sharedOverrides:Record<string,string>;templateRev:string|null;resourceRev:string|null;sharedRev:string|null;sharedActive:boolean;format:string|null;source:string|null;cachedAt:string|null;offline:boolean;availableLangs:string[]};
+type McLangView={key:string;template:Record<string,string>;overrides:Record<string,string>;sharedOverrides:Record<string,string>;templateRev:string|null;resourceRev:string|null;sharedRev:string|null;sharedActive:boolean;format:string|null;source:string|null;cachedAt:string|null;offline:boolean;availableLangs:string[];unavailable?:string[]};
 let languageView:McLangView|undefined,languageIdentity='',languagePage=0,languagePageSize=1,languageBusy=false;
 let activeMcLangEditor:HTMLTextAreaElement|null=null;
 const languageDraft=new Map<string,string|null>();
@@ -3720,7 +3738,12 @@ element('mc-lang-fmt-toggle').onclick=()=>{
   bar.hidden=!bar.hidden;
   element('mc-lang-fmt-toggle').setAttribute('aria-pressed',String(!bar.hidden));
 };
-function languageContext(){return {root:current?.root,version:current?.version,namespace:field('mc-lang-namespace').value.trim(),lang:field('mc-lang-code').value.trim().toLowerCase()};}
+function languageContext(){
+ const ref=current?.variantRefs?.find(item=>item.variantId===current?.version);
+ const bedrock=(ref?.edition??current?.edition)==='bedrock';
+ return {root:current?.root,version:current?.version,gameVersion:ref?.targetGameVersion??current?.version,bedrock,
+   namespace:bedrock?'minecraft':field('mc-lang-namespace').value.trim(),lang:field('mc-lang-code').value.trim().toLowerCase()};
+}
 function visibleLanguageRows():number{
  const height=languageTableWrap.clientHeight;
  if(!height)return languagePageSize;
@@ -3757,7 +3780,8 @@ function renderLanguage(){
  for(const id of ['mc-lang-add','mc-lang-save'])element<HTMLButtonElement>(id).disabled=!editable;
  element<HTMLButtonElement>('mc-lang-export').disabled=!editable||!view||(vanilla?!view.templateRev:view.resourceRev===null&&!view.sharedActive);
  for(const id of ['mc-lang-namespace','mc-lang-code'])field(id).disabled=languageBusy;
- const update=element<HTMLButtonElement>('mc-lang-update');update.disabled=languageBusy||!vanilla;update.hidden=!vanilla;
+ if(selection.bedrock){field('mc-lang-namespace').value='minecraft';field('mc-lang-namespace').disabled=true;}
+ const update=element<HTMLButtonElement>('mc-lang-update');update.hidden=!vanilla||selection.bedrock;update.disabled=languageBusy||update.hidden;
  text('mc-lang-format-badge',(view?.format||'json').toUpperCase());
  const namespaces=new Set(['minecraft',...(current?.namespaces??[])]);
  for(const entry of current?.entries??[]){
@@ -3767,7 +3791,7 @@ function renderLanguage(){
  window.uiDropdown.setSuggestions(field('mc-lang-namespace'),[...namespaces]);
  window.uiDropdown.setSuggestions(field('mc-lang-code'),[...new Set(['zh_cn','en_us','zh_tw','ja_jp','ko_kr','ru_ru','de_de','fr_fr',...(view?.availableLangs??[])])]);
  const body=element('mc-lang-rows'),emptyEl=element('mc-lang-empty');
- text('mc-lang-empty',()=>t(vanilla?'mcLang.emptyHint':'mcLang.customEmptyHint'));
+ text('mc-lang-empty',()=>t(selection.bedrock?'mcLang.packEmptyHint':vanilla?'mcLang.emptyHint':'mcLang.customEmptyHint'));
  const previousEditorKey=activeMcLangEditor?.closest('tr')?.dataset.langKey;
  activeMcLangEditor=null;
  body.replaceChildren();
@@ -3887,20 +3911,25 @@ async function languageAction(action:'open'|'update'|'save'|'export'){
  if(action==='save'&&languageEditDialog.open)languageEditValue.readOnly=true;
  languageBusy=true;renderLanguage();const ctx={root,version};
  try{
-  if(action==='update'&&namespace==='minecraft'&&version!=='compatible'){
+  if(action==='update'&&namespace==='minecraft'&&version!=='compatible'&&!selection.bedrock){
    if(languageDraft.size){text('mc-lang-status',()=>t('mcLang.saveFirst'));return;}
-   const result=await request<{needsClientDownload?:boolean;clientSize:number}>('mcLang:update',version,lang,false);
+   const result=await request<{needsClientDownload?:boolean;clientSize:number}>('mcLang:update',selection.gameVersion,lang,false);
    if(result.needsClientDownload){
     if(JSON.stringify(languageContext())!==identity)return;
     const accepted=await EditorCore.confirmChoice({title:t('mcLang.update'),message:t('mcLang.confirm',{size:result.clientSize}),confirmLabel:t('settings.clients.download')});
     if(!accepted||JSON.stringify(languageContext())!==identity||languageIdentity!==identity)return;
-    await request('mcLang:update',version,lang,true);
+    await request('mcLang:update',selection.gameVersion,lang,true);
    }
   }
   if(action==='save'&&languageView){if(!languageDraft.size)return;languageView=await request('mcLang:saveOverrides',ctx,namespace,lang,Object.fromEntries(languageDraft),languageView.templateRev,languageView.resourceRev,languageView.sharedRev,{allowLang:true,key:languageView.key});languageDraft.clear();}
   else if(action==='export'){if(languageDraft.size){text('mc-lang-status',()=>t('mcLang.saveFirst'));return;}await request('mcLang:exportFull',ctx,namespace,lang,{allowLang:true});}
   else if(action!=='open'||!languageDraft.size)languageView=await request('mcLang:open',ctx,namespace,lang);
-  const view=languageView;text('mc-lang-status',()=>namespace==='minecraft'&&version!=='compatible'?[t('mcLang.status',{version,state:t(view?.cachedAt?'mcLang.cached':'mcLang.missing'),date:formatIsoFriendly(view?.cachedAt??null)}),view?.source&&t('mcLang.origin',{source:t('mcLang.source.'+view.source),rev:(view.templateRev??'').slice(0,12)}),view?.offline&&t('mcLang.offline')].filter(Boolean).join(' · '):view?.key??'');
+  const view=languageView;text('mc-lang-status',()=>namespace==='minecraft'&&version!=='compatible'?
+    [selection.bedrock?view?.key:t('mcLang.status',{version:selection.gameVersion??version,state:t(view?.cachedAt?'mcLang.cached':'mcLang.missing'),date:formatIsoFriendly(view?.cachedAt??null)}),
+      selection.bedrock&&!view?.templateRev&&t('mcLang.missing'),
+      view?.source&&t('mcLang.origin',{source:t('mcLang.source.'+view.source),rev:(view.templateRev??'').slice(0,12)}),
+      view?.unavailable?.length&&t('mcLang.unavailableSources',{sources:view.unavailable.join(', ')}),
+      view?.offline&&t('mcLang.offline')].filter(Boolean).join(' · '):view?.key??'');
  }catch(error){text('mc-lang-status',String(error));}finally{
   if(action==='save'&&languageEditDialog.open&&languageEditKey===editKey)languageEditValue.readOnly=editWasReadOnly;
   languageBusy=false;renderLanguage();

@@ -23,6 +23,17 @@ function parseObject(value) {
   }
 }
 
+function parseArchiveIndex(bytes) {
+  const stringsOrComments = /"(?:\\[\s\S]|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g;
+  const text = String(bytes).replace(stringsOrComments, token => token.startsWith('/') ? ' ' : token);
+  return parseObject(text.replace(/"(?:\\[\s\S]|[^"\\])*"|,(?=\s*[}\]])/g, (token, offset) => {
+    if (token !== ',') return token;
+    let previous = offset - 1;
+    while (previous >= 0 && /\s/.test(text[previous])) previous--;
+    return previous >= 0 && !'[{,:'.includes(text[previous]) ? '' : token;
+  }));
+}
+
 function emptyModel(format, name, uvSize = [16, 16]) {
   return {
     id: name, name, format, formatVersion: format === 'java' ? '' : '1.12.0',
@@ -70,4 +81,4 @@ function validateModel(ir) {
   return ir;
 }
 
-module.exports = { faces, displaySlots, vector, modelError, parseObject, emptyModel, validateModel };
+module.exports = { faces, displaySlots, vector, modelError, parseObject, parseArchiveIndex, emptyModel, validateModel };

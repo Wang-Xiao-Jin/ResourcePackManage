@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('workbench',{
 });
 contextBridge.exposeInMainWorld('studio',{...Object.fromEntries(methods.map(method=>[method,(...args)=>ipcRenderer.invoke('workbench',method,...args)])),onRulePluginsChanged:(callback)=>{
   ipcRenderer.on('stage4:rules:changed',(_event,result)=>callback(result));
+},onLanguageChanged:(callback)=>{
+  ipcRenderer.on('mcLang:changed',(_event,result)=>callback(result));
 },onSourceCatalogChunk:(callback)=>{
   ipcRenderer.removeAllListeners('source:catalog-chunk');
   ipcRenderer.on('source:catalog-chunk',(_event,payload)=>callback(payload));

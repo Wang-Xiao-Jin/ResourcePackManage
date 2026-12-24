@@ -154,30 +154,42 @@ namespace ResourceBrowser {
     pane.append(cards,more);body.append(tree,separator,pane);root.append(controls,breadcrumbRow,fullPath,warning,body);host.append(root);
     const graphHost=document.createElement('section');graphHost.className='rb-graph-results';graphHost.hidden=true;
     pane.prepend(graphHost);
-    let matchedKeys:Set<string>|undefined;
-    const graph=options.graph&&ResourceRelations.results(graphHost,options.graph,false,(matches,query)=>{
-      const listing=filteredListing(snapshot,{...state,query:''},false,true);
-      const available=new Set(listing.shown.map(entry=>entry.key));
-      matchedKeys=new Set(matches.flatMap(({node})=>node.key&&node.id===`resource:${node.key}`&&available.has(node.key)?[node.key]:[]));
+    let matchedKeys:Set<string>|undefined,searchFailed=false;
+    const graph=options.graph&&ResourceRelations.results(graphHost,options.graph,false,(matches,query,browserKeys)=>{
+      searchFailed=false;
+      if(browserKeys)matchedKeys=new Set(browserKeys);
+      else{
+        const listing=filteredListing(snapshot,{...state,query:''},false,true);
+        const available=new Set(listing.shown.map(entry=>entry.key));
+        matchedKeys=new Set(matches.flatMap(({node})=>node.key&&node.id===`resource:${node.key}`&&available.has(node.key)?[node.key]:[]));
+      }
       paint();
       return ({node})=>query.mode!=='default'&&
         (!node.key||node.id!==`resource:${node.key}`||!matchedKeys?.has(node.key));
+    },phase=>{
+      if(phase==='loading'&&!matchedKeys&&!searchFailed)return;
+      searchFailed=phase==='error';
+      matchedKeys=searchFailed?new Set():undefined;
+      paint();
     });
-    let graphTimer=0;
+    let graphTimer=0,graphActive=false;
     function refreshGraph(){
       if(!graph)return;
       clearTimeout(graphTimer);graph.cancel();
       const mode=state.searchMode??'default';
       const query=state.query?.trim()??'';
-      const active=!!query||mode!=='default';
+      const active=(!!query||mode!=='default')&&!snapshot.loading&&snapshot.entries.length>0;
       graphHost.hidden=true;
-      if(matchedKeys){matchedKeys=undefined;paint();}
+      if(matchedKeys||searchFailed||graphActive!==active){
+        matchedKeys=undefined;searchFailed=false;paint();
+      }
+      graphActive=active;
       if(!active)return;
       graphTimer=window.setTimeout(()=>{
         const browserKeys=mode==='default'?filteredListing(snapshot,{...state,query:''},false,true).shown.map(entry=>entry.key):undefined;
         graphHost.hidden=false;
         void graph.render({mode,query,filters:browserKeys?{browserKeys,scope:options.graphScope}:
-          {namespace:state.namespace,overlay:state.overlay,browserKind:state.kind}});
+          {namespace:state.namespace,overlay:state.overlay,browserKind:state.kind,scope:options.graphScope}});
       },140);
     }
     const treeResize=ResizeHandle.width(separator,body,{
@@ -315,7 +327,7 @@ namespace ResourceBrowser {
       options.change?.();
     }
     function navigate(folder:string){
-      if(state.folder!==folder)state.query='';
+      if(state.folder!==folder&&!state.flat)state.query='';
       state.folder=folder;state.scroll=0;state.limit=batchSize;
       DirectoryControls.expandPath(folder,expanded);
       save();options.navigate(folder);paint();refreshGraph();
@@ -348,9 +360,11 @@ namespace ResourceBrowser {
         if(state.namespace&&!namespaces.includes(state.namespace))state.namespace='';
         if(state.overlay&&state.overlay!=='__main__'&&!overlays.includes(state.overlay))state.overlay='';
       }
-      const listing=filteredListing(snapshot,matchedKeys?{...state,query:''}:state,!matchedKeys&&state.namespace!==paintedNamespace,!!matchedKeys);
-      const {query,directories,shown,count:total}=matchedKeys?
-        filteredListing(snapshot,state,false,true,matchedKeys):listing;
+      const indexed=!!graph&&!!snapshot.entries.length&&(!!state.query?.trim()||(state.searchMode??'default')!=='default');
+      const waiting=indexed&&!matchedKeys&&!searchFailed;
+      const listing=filteredListing(snapshot,indexed?{...state,query:''}:state,state.namespace!==paintedNamespace,indexed);
+      const {query,directories,shown,count:total}=indexed&&(matchedKeys||searchFailed)?
+        filteredListing(snapshot,{...state,folder:listing.folder},false,true,matchedKeys):listing;
       const {folder,kind:activeKind,suffixes}=listing;
       if(!snapshot.loading&&activeKind!==(state.kind??'')){state.kind=activeKind;state.limit=batchSize;save();}
       if(!snapshot.loading&&folder!==(state.folder??'')){
@@ -403,7 +417,7 @@ namespace ResourceBrowser {
       }));
       tree.scrollTop=state.treeScroll??0;
       images.disconnect();pendingImages=new WeakMap();cards.replaceChildren();
-      if(!state.flat&&!query&&!matchedKeys){
+      if(!state.flat&&!query&&!indexed){
         for(const directory of directories.byPath.get(folder)?.children??[]){
           const icon=options.icon(overlays.includes(directory.path)?'folderOverlay':'folder');
           const item=DirectoryControls.folderCard(directory.path,directory.name,icon,navigate,directory.count);
@@ -416,7 +430,7 @@ namespace ResourceBrowser {
           cards.append(item);
         }
       }
-      for(const entry of shown.slice(0,state.limit??batchSize)){
+      for(const entry of waiting?[]:shown.slice(0,state.limit??batchSize)){
         const card=button('',()=>choose(entry),'generic-resource-card rb-item rb-item-file');
         card.dataset.resourceKey=entry.key;card.title=entry.key;
         card.ondblclick=()=>options.open(entry);
@@ -452,7 +466,7 @@ namespace ResourceBrowser {
       }
       syncSelection();
       warning.textContent=snapshot.message??'';warning.hidden=!snapshot.message;
-      if(!snapshot.loading&&!cards.childElementCount){
+      if(!snapshot.loading&&!waiting&&!searchFailed&&!cards.childElementCount){
         const hasFilter=Boolean((state.query??'').trim()||state.namespace||state.kind||state.overlay);
         if(snapshot.emptyState){
           const box=document.createElement('div');box.className='rb-empty rb-empty-box';
@@ -475,8 +489,8 @@ namespace ResourceBrowser {
           const status=document.createElement('p');status.className='rb-empty';status.textContent=options.label('resource.requireVanillaJar');cards.append(status);
         }
       }
-      count.textContent=options.label('resource.itemCount',{count:total});
-      more.hidden=shown.length<=(state.limit??batchSize);more.textContent=options.label('resource.browserMore');
+      count.textContent=waiting?options.label('graph.loading'):options.label('resource.itemCount',{count:total});
+      more.hidden=waiting||shown.length<=(state.limit??batchSize);more.textContent=options.label('resource.browserMore');
       pane.scrollTop=state.scroll??0;
       paintedState=displayState();
       paintedNamespace=state.namespace;
@@ -490,7 +504,7 @@ namespace ResourceBrowser {
     const filter=(key:'query'|'namespace'|'kind'|'overlay',value:string)=>{
       state[key]=value;state.scroll=0;state.limit=batchSize;save();paint();refreshGraph();
     };
-    searchMode.onchange=()=>{state.searchMode=searchMode.value as ResourceRelations.Mode;save();refreshGraph();};
+    searchMode.onchange=()=>{state.searchMode=searchMode.value as ResourceRelations.Mode;state.limit=batchSize;state.scroll=0;save();refreshGraph();};
     search.oninput=()=>filter('query',search.value);
     namespace.onchange=()=>filter('namespace',namespace.value);
     kind.onchange=()=>filter('kind',kind.value);

@@ -459,7 +459,7 @@ function resourceTabConfig(meta){
     meta.templateSources.map(({revision,...source})=>source):[];
   const sourceIds=[...(variant.templateSourceIds??[]),'official'];
   const legacyDirectoryMigrated=meta.legacyDirectoryMigrated===true||Object.values(meta.variants??{}).some(entry=>entry.templateSourceIds!==undefined);
-  return {sources,tabs:Array.isArray(variant.resourceTabs)?variant.resourceTabs:null,defaults:defaultResourceTabs(sourceIds),migrated:variant.templateSourceIds!==undefined,legacyDirectoryMigrated};
+  return {sources,variantRef:variant.ref,tabs:Array.isArray(variant.resourceTabs)?variant.resourceTabs:null,defaults:defaultResourceTabs(sourceIds),migrated:variant.templateSourceIds!==undefined,legacyDirectoryMigrated};
 }
 async function readResourceTabConfig(root,version,allowInactive=false){
   const meta=await metadata(root);

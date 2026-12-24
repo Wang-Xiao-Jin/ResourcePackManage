@@ -155,6 +155,130 @@ test('保存原图后按变体持久化已绘制状态，并保留已有贴图�
   assert.equal(await core.hasTextureProject(root,version,original),false);
 });
 
+test('资源搜索按命名空间和翻译键合并原版、模板与项目，修改译文后立即更新',async()=>{
+  const lang='assets/minecraft/lang/zh_cn.json',model='assets/minecraft/items/cherry_log.json';
+  const top='assets/minecraft/textures/block/cherry_log_top.png',door='assets/minecraft/textures/block/cherry_door_bottom.png';
+  const other='assets/other/textures/block/cherry_log.png';
+  const template={keys:[lang,top,door,model,other],read:async()=>Buffer.from('{"block.minecraft.cherry_log":"樱花原木"}')};
+  const project={keys:[lang,door,top],read:async()=>Buffer.from('{"block.minecraft.cherry_door":"粉色木门"}')};
+  const cache=createResourceGraphCache();
+  const input={variantId:'26.4.1',template,project,staticOnly:true,languages:{zh_cn:{rev:'first',template:{
+    'block.minecraft.cherry_log':'过时译名','block.minecraft.cherry_door':'樱花木门','block.minecraft.custom':'来自版本的词'}
+  }}};
+  const custom='assets/minecraft/textures/block/custom.png';
+  template.keys.push(custom);
+  const search=(graph,query)=>graph.search({mode:'default',query,filters:{scope:'template',browserKeys:template.keys}}).browserKeys;
+  const graph=await cache.get('translations',input);
+  assert.deepEqual(search(graph,'樱花'),[model,door,top]);
+  assert.deepEqual(search(graph,'樱花 TOP'),[top]);
+  assert.deepEqual(search(graph,'block.minecraft.cherry_log'),[model,top]);
+  assert.deepEqual(search(graph,'过时译名'),[]);
+  assert.deepEqual(search(graph,'粉色木门'),[]);
+  const pack=query=>graph.search({mode:'default',query,filters:{scope:'pack',browserKeys:project.keys}}).browserKeys;
+  assert.deepEqual(pack('粉色木门'),[door]);
+  assert.deepEqual(pack('樱花'),[top]);
+  assert.deepEqual(search(graph,'来自版本的词'),[custom]);
+  const next=await cache.get('translations',{...input,languages:{zh_cn:{rev:'second',template:{'block.minecraft.custom':'另一版'}}}});
+  assert.deepEqual(search(next,'另一版'),[custom]);
+  assert.deepEqual(search(next,'来自版本的词'),[]);
+});
+
+test('旧版 Java 和基岩语言文件支持旧资源名、英文桥接与多层覆盖',async()=>{
+  const keys=['assets/minecraft/textures/items/diamond_sword.png','assets/minecraft/textures/blocks/planks_oak.png',
+    'assets/minecraft/blockstates/dark_oak_double_slab.json','assets/minecraft/textures/blocks/door_wood_upper.png'];
+  const old={'assets/minecraft/lang/zh_CN.lang':'item.swordDiamond.name=钻石剑\ntile.wood.oak.name=橡木木板\ntile.woodSlab.big_oak.name=深色橡木台阶\nitem.doorOak.name=橡木门',
+    'assets/minecraft/lang/en_US.lang':'item.swordDiamond.name=Diamond Sword'};
+  const input={variantId:'1.12.2',staticOnly:true,project:{keys:[...keys,...Object.keys(old)],read:key=>Buffer.from(old[key])}};
+  const cache=createResourceGraphCache(),graph=await cache.get('legacy',input);
+  assert.equal(graph.search({query:'钻石剑'}).nodes[0].key,keys[0]);
+  assert.equal(graph.search({query:'oak_planks'}).nodes[0].key,keys[1]);
+  assert.equal(graph.search({query:'橡木木板'}).nodes[0].key,keys[1]);
+  assert.equal(graph.search({query:'深色橡木台阶'}).nodes[0].key,keys[2]);
+  assert.equal(graph.search({query:'橡木门'}).nodes[0].key,keys[3]);
+  const layer=(id,body)=>({id,source:{ref:{edition:'bedrock'},keys:['texts/zh_CN.lang','textures/blocks/amber_lamp_top.png','textures/items/torch.png'],read:()=>Buffer.from(body)}});
+  const bedrock=await cache.get('bedrock',{variantId:'other',project:{keys:[]},staticOnly:true,template:mixTemplateSources([
+    layer('override','item.torch.name=火把'),layer('base','tile.amber_lamp.name=琥珀灯\t##comment\nitem.torch.name=旧火把')
+  ])});
+  assert.equal(bedrock.search({query:'琥珀灯'}).nodes[0].key,'textures/blocks/amber_lamp_top.png');
+  assert.equal(bedrock.search({query:'旧火把'}).total,0);
+  assert.equal(bedrock.search({query:'火把'}).total,1);
+});
+
+test('模型变体、容器目录和粒子图集匹配实际所属名称，保留不同物品的区别',async()=>{
+  const files=['blockstates/cherry_log.json','models/block/cherry_log_horizontal_90.json',
+    'textures/entity/boat/cherry.png','textures/entity/signs/hanging/cherry.png','particles/cherry_leaves.json',
+    'textures/particle/blossom_0.png','textures/item/beef.png','textures/item/cooked_beef.png'];
+  const keys=files.map(file=>'assets/minecraft/'+file);
+  const graph=await createResourceGraphCache().get('owners',{variantId:'fixture',staticOnly:true,
+    project:{keys,read:key=>key===keys[4]?Buffer.from('{"textures":["minecraft:blossom_0"]}'):null},
+    languages:{zh_cn:{rev:'fixture',template:{
+      'block.minecraft.cherry_log':'樱花原木','block.minecraft.cherry_leaves':'樱花树叶',
+      'entity.minecraft.cherry_boat':'樱花木船','block.minecraft.cherry_hanging_sign':'悬挂式樱花木告示牌',
+      'item.minecraft.beef':'生牛肉','item.minecraft.cooked_beef':'牛排'
+    }}}});
+  const search=query=>graph.search({query,filters:{browserKeys:keys}}).browserKeys;
+  assert.deepEqual(search('樱花'),keys.slice(0,6).sort());
+  assert.deepEqual(search('生牛肉'),[keys[6]]);
+  assert.deepEqual(search('牛排'),[keys[7]]);
+});
+
+test('混合来源按获胜文件采用对应版本，不跨用不同版本的同名翻译键',async()=>{
+  const key='assets/minecraft/textures/block/log_top.png',side=key.replace('_top','_side');
+  const snapshots=(rev,word)=>({zh_cn:{rev,template:{'block.minecraft.log':word}}});
+  const layer=(id,keys)=>({id,source:{keys,ref:{gameVersion:id,edition:'java'}}});
+  const cache=createResourceGraphCache(),input={variantId:'v',staticOnly:true,project:{keys:[]},
+    template:mixTemplateSources([layer('1.12.2',[key]),layer('26.4.1',[key,side])]),
+    variant:{edition:'java',targetGameVersion:'26.4.1'},languages:snapshots('one','新版译名'),
+    sourceLanguages:new Map([['1.12.2',snapshots('two','旧版译名')]])};
+  const find=(graph,query)=>graph.search({query,filters:{browserKeys:[key,side],scope:'template'}}).browserKeys;
+  const before=await cache.get('layers',input);
+  assert.deepEqual(find(before,'旧版译名'),[key]);
+  assert.deepEqual(find(before,'新版译名'),[side]);
+  input.sourceLanguages.set('1.12.2',snapshots('three','更新后的译名'));
+  const after=await cache.get('layers',input);
+  assert.deepEqual(find(after,'旧版译名'),[]);
+  assert.deepEqual(find(after,'更新后的译名'),[key]);
+});
+
+test('项目图集和粒子覆盖不改变模板中的原始映射',async()=>{
+  for(const [definition,prefix,map] of [
+    ['assets/minecraft/particles/cherry_leaves.json','assets/minecraft/textures/particle/',name=>({textures:[name]})],
+    ['textures/terrain_texture.json','textures/blocks/',name=>({texture_data:{cherry_leaves:{textures:'textures/blocks/'+name}}})]
+  ]){
+    const a=prefix+'glyph_a.png',b=prefix+'glyph_b.png',keys=[a,b,definition];
+    const source=name=>({keys,read:()=>Buffer.from(JSON.stringify(map(name)))});
+    const graph=await createResourceGraphCache().get('maps',{variantId:'v',staticOnly:true,project:source('glyph_b'),
+      template:source('glyph_a'),languages:{zh_cn:{rev:'cn',template:{'block.minecraft.cherry_leaves':'樱花树叶'}}}});
+    const find=scope=>graph.search({query:'樱花 glyph',filters:{browserKeys:keys,scope}}).browserKeys;
+    assert.deepEqual(find('template'),[a]);
+    assert.deepEqual(find('pack'),[b]);
+  }
+});
+
+test('本地多语种可混合搜索，不把同名声音和界面文件当作方块',async()=>{
+  const locales={fr_fr:'Planches de cerisier',ja_jp:'サクラの板材',zh_tw:'櫻花木材'};
+  const keys=['textures/block/dial.png','textures/gui/dial.png','sounds/dial.ogg',...Object.keys(locales).map(lang=>'lang/'+lang+'.json')].map(key=>'assets/demo/'+key);
+  const graph=await createResourceGraphCache().get('locales',{variantId:'v',staticOnly:true,project:{
+    keys,read:key=>Buffer.from(JSON.stringify({'block.demo.dial':locales[key.split('/').pop().split('.')[0]]}))
+  }});
+  for(const query of ['PLANCHES CERISIER','サクラ','櫻花','櫻花 CERISIER']){
+    assert.deepEqual(graph.search({query,filters:{browserKeys:keys}}).browserKeys,[keys[0]]);
+  }
+  assert.equal(graph.search({query:'櫻花 ogg'}).total,0);
+});
+
+test('默认搜索将全部匹配路径交给资源列表，模板差集和后缀不受关系分页影响',async()=>{
+  const keys=Array.from({length:143},(_,n)=>`assets/minecraft/textures/block/blossom_${n}.png`);
+  const graph=await createResourceGraphCache().get('many',{variantId:'fixture',project:{keys:[keys[0]]},
+    template:{keys},staticOnly:true,languages:{zh_cn:{rev:'fixture',template:{'block.minecraft.blossom':'花朵'}}}});
+  const result=graph.search({mode:'default',query:'花朵',filters:{scope:'template',browserKeys:keys.slice(1)}});
+  assert.equal(result.total,142);
+  assert.equal(result.browserKeys.length,142);
+  assert.equal(result.nextCursor,null);
+  assert.ok(!result.browserKeys.includes(keys[0]));
+  assert.ok(result.browserKeys.includes(keys[99]));
+});
+
 test('合法的 constructor 资源名可建图并通过默认搜索命中',async()=>{
   const key='assets/example/textures/item/constructor.png';
   const graph=await createResourceGraphCache().get('constructor-pack',{variantId:'test',project:{keys:[key]}});

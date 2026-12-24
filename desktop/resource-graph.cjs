@@ -3,16 +3,14 @@ const {resourceKind,textLimit}=require('./resource-sources.cjs');
 const {location,parseJavaModel}=require('./models/java-model.cjs');
 const {parseBlockstates}=require('./models/blockstates.cjs');
 const {parseGeoModel}=require('./models/geo-model.cjs');
+const {parseArchiveIndex}=require('./models/ir.cjs');
 const {parseBbModel}=require('./models/bbmodel.cjs');
 const {evaluateRuleGraph}=require('./rule-plugins.cjs');
 const {definitions:overlayDefinitions}=require('./models/overlay-presets.json');
 const {modelReferences}=require('./project.cjs');
 const javaModelPath=/^(?:(?<overlay>[^/]+)\/)?assets\/[^/]+\/(?<category>models|items)\/.+\.json$/;
 
-const aliases={
-  grass_block:['草方块'],grass_block_top:['草方块顶部'],grass_block_side:['草方块侧面'],
-  grass_block_side_overlay:['草方块侧面叠加'],dirt:['泥土'],stone:['石头']
-};
+const {readLanguages}=require('./resource-names.cjs');
 const basename=key=>key.split('/').at(-1).replace(/\.(?:geo\.)?[^.]+$/,'');
 const resourceId=key=>`resource:${key}`;
 const asset=(ref,folder,extension)=>{
@@ -29,7 +27,7 @@ function kindFor(key){
 }
 
 async function buildResourceGraph({variantId,project,template,entries=[],drawn=[],notes={},projectId,creator=[],families=[],variant,snapshot,
-  diagnostics:inputDiagnostics=[],staticOnly=false,degraded=false}){
+  diagnostics:inputDiagnostics=[],languages,sourceLanguages,staticOnly=false,degraded=false}){
   const diagnostics=[...inputDiagnostics];
   const nodes=new Map(),forward=new Map(),reverse=new Map(),edges=new Map();
   const drawnKeys=new Set(drawn),entryByKey=new Map(entries.map(entry=>[entry.key,entry]));
@@ -37,31 +35,21 @@ async function buildResourceGraph({variantId,project,template,entries=[],drawn=[
   const keys=[...new Set([...project.keys,...(template?.keys??[]),...drawn])].sort();
   const templateKeys=new Set(template?.keys??[]);
   const candidatesByKey=new Map();
-  const languages=new Map();
   const documents=new Map();
-  async function read(key){
-    if(!documents.has(key))documents.set(key,(async()=>{
+  async function read(key,templateOnly=false){
+    const fromProject=!templateOnly&&projectKeys.has(key);
+    const documentId=fromProject?'pack:'+key:key;
+    if(!documents.has(documentId))documents.set(documentId,(async()=>{
       try{
-        const bytes=projectKeys.has(key)?await project.read(key,textLimit):await template?.read(key,textLimit);
+        const bytes=fromProject?await project.read(key,textLimit):await template?.read(key,textLimit);
         if(bytes==null||bytes.length>textLimit)return null;
+        if(key==='textures/terrain_texture.json'||key==='textures/item_texture.json')return parseArchiveIndex(bytes);
         return JSON.parse(String(bytes).replace(/^\uFEFF/,''));
       }catch{return null;}
     })());
-    return documents.get(key);
+    return documents.get(documentId);
   }
-  for(const key of keys){
-    const locale=/^assets\/([^/]+)\/lang\/zh_cn\.json$/i.exec(key);
-    if(locale)languages.set(locale[1],await read(key));
-  }
-  function namesFor(key){
-    const name=basename(key),match=/(?:^|\/)assets\/([^/]+)\/(.+)/.exec(key);
-    const known=Object.hasOwn(aliases,name)?aliases[name]:[];
-    if(!match)return known;
-    const [,namespace,path]=match,segments=path.split('/');
-    const category=segments.includes('item')?'item':segments.includes('entity')?'entity':'block';
-    const translated=languages.get(namespace)?.[`${category}.${namespace}.${name}`];
-    return [...new Set([...(typeof translated==='string'?[translated]:[]),...known])];
-  }
+  const {effective:namesFor,templateNames}=await readLanguages({project,template,variant,languages,sourceLanguages,diagnostics,keys,read});
   const put=(id,data)=>{
     if(!nodes.has(id))nodes.set(id,{id,...data});
     return id;
@@ -336,16 +324,17 @@ async function buildResourceGraph({variantId,project,template,entries=[],drawn=[
     node.repair=!!node.markerIds?.length;
     node.noted=!!node.noteIds?.length;
   }
-  return createQueries({variantId,variant,nodes,edges,forward,reverse,snapshot,diagnostics,staticOnly,degraded});
+  return createQueries({variantId,variant,nodes,edges,forward,reverse,snapshot,diagnostics,staticOnly,degraded,templateNames});
 }
 
-function createQueries({variantId,variant,nodes,edges,forward,reverse,snapshot,diagnostics,staticOnly,degraded}){
+function createQueries({variantId,variant,nodes,edges,forward,reverse,snapshot,diagnostics,staticOnly,degraded,templateNames}){
   const revision=randomUUID(),pages=new Map();
+  let templateNodes;
   const fold=value=>String(value??'').normalize('NFKC').toLowerCase();
   const accepts=(node,filters={})=>
     (!filters.namespace||node.namespace===filters.namespace)&&
     (!filters.overlay||(filters.overlay==='__main__'?!node.overlay:node.overlay===filters.overlay))&&
-    (!filters.scope||node.candidates?.some(candidate=>filters.scope==='pack'?candidate.id==='pack':candidate.id!=='pack'))&&
+    (!filters.scope||node.missing||!node.candidates||node.candidates.some(candidate=>filters.scope==='pack'?candidate.id==='pack':candidate.id!=='pack'))&&
     (!filters.browserKind||(filters.browserKind.startsWith('ext:')?node.key?.toLowerCase().endsWith(filters.browserKind.slice(4)):
       (node.key?resourceKind(node.key):null)===filters.browserKind))&&
     (!filters.kinds?.length||filters.kinds.includes(node.kind))&&
@@ -386,27 +375,36 @@ function createQueries({variantId,variant,nodes,edges,forward,reverse,snapshot,d
     const selected=new Set(rows.map(row=>row.node.id));
     const endpoints=[...new Set(pageEdges.flatMap(edge=>[edge.from,edge.to]))]
       .filter(id=>!selected.has(id)).map(id=>nodes.get(id));
+    const browserKeys=operation==='search'&&(request.mode??'default')==='default'&&Array.isArray(request.filters?.browserKeys)?
+      data.rows.map(row=>row.node.key):undefined;
     let nextCursor=null;
-    if(offset+size<data.rows.length||edgeOffset+size<(data.extraEdges?.length??0)){
+    if(!browserKeys&&(offset+size<data.rows.length||edgeOffset+size<(data.extraEdges?.length??0))){
       nextCursor=randomUUID();
       pages.set(nextCursor,{signature,data,offset:offset+size,edgeOffset:edgeOffset+size});
       if(pages.size>24)pages.delete(pages.keys().next().value);
     }
-    return {nodes:rows.map(row=>row.node),matches:rows,edges:pageEdges,endpoints,
+    return {nodes:rows.map(row=>row.node),matches:rows,edges:pageEdges,endpoints,browserKeys,
       total:data.rows.length,nextCursor,revision,stale,degraded,diagnostics:[...diagnostics,...(data.diagnostics??[])]};
   }
   function search(request={}){
     return page('search',request,()=>{
       const {query='',mode='default',filters={}}=request;
       const term=fold(query).trim();
+      const terms=term.split(/\s+/);
       const browserKeys=mode==='default'&&Array.isArray(filters.browserKeys)?new Set(filters.browserKeys):null;
-      const direct=[...nodes.values()].filter(node=>node.kind!=='source'&&(!node.missing||filters.missing===true)&&
-        (!browserKeys||browserKeys.has(node.key)&&node.id===resourceId(node.key))&&
-        (browserKeys?[node.key,resourceKind(node.key),node.key.split('/').at(-1).replaceAll('_',' '),...(node.aliases??[])]:
-          [node.name,node.key,node.kind,...(node.aliases??[])]).some(value=>fold(value).includes(term)));
+      const searchNodes=filters.scope==='template'&&templateNames?
+        templateNodes??=new Map([...nodes].map(([id,node])=>[id,node.key&&id===resourceId(node.key)?{...node,aliases:templateNames(node.key)}:node])):nodes;
+      const direct=[...searchNodes.values()].filter(node=>{
+        if(node.kind==='source'||node.missing&&filters.missing!==true)return false;
+        if(browserKeys&&(!browserKeys.has(node.key)||node.id!==resourceId(node.key)))return false;
+        const fields=browserKeys?[node.key,resourceKind(node.key),node.key.split('/').at(-1).replaceAll('_',' ')]:
+          [node.name,node.key,node.kind];
+        const text=fold([...fields,...(node.aliases??[])].join('\n'));
+        return terms.every(value=>text.includes(value));
+      });
       const rows=new Map(),ruleDiagnostics=[];
       function add(id,reason,path=[]){
-        const node=nodes.get(id);
+        const node=searchNodes.get(id);
         if(!node||!accepts(node,filters))return;
         if(!rows.has(id)){
           const candidates=browserKeys&&filters.scope?node.candidates.filter(candidate=>(candidate.id==='pack')===(filters.scope==='pack')):null;
@@ -420,7 +418,7 @@ function createQueries({variantId,variant,nodes,edges,forward,reverse,snapshot,d
         const selected=snapshot?.search.filter(rule=>(!request.pluginId||rule.pluginId===request.pluginId)&&
           (!request.ruleId||rule.id===request.ruleId))??[];
         for(const rule of selected){
-          for(const node of nodes.values()){
+          for(const node of searchNodes.values()){
             if(node.kind==='source'||node.missing)continue;
             const relations={};
             for(const edge of forward.get(node.id)??[]){
@@ -478,12 +476,14 @@ function createQueries({variantId,variant,nodes,edges,forward,reverse,snapshot,d
 
 function createResourceGraphCache(){
   const variants=new Map();
+  const languageRevisions=languages=>Object.entries(languages??{}).map(([lang,data])=>[lang,data.rev]);
   return {
     invalidate(){variants.clear();},
     async get(root,input){
       const key=JSON.stringify([root,input.variantId,input.sourceIds,!!input.staticOnly]);
       const signature=JSON.stringify([input.project.keys.map(path=>[path,input.project.coverageChain?.(path)]),input.entries,
-        input.template?.keys.map(path=>[path,input.template.coverageChain?.(path)??input.template.sourceRevision?.(path)]),
+        input.template?.keys.map(path=>[path,input.template.coverageChain?.(path),input.template.sourceRevision?.(path)]),
+        languageRevisions(input.languages),Array.from(input.sourceLanguages??[],([version,data])=>[version,languageRevisions(data)]),
         input.drawn,input.notes,input.creator,input.variant,input.snapshot?.id,input.diagnostics]);
       let current=variants.get(key);
       if(current?.signature!==signature){

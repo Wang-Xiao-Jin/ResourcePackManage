@@ -6,6 +6,129 @@ const version='1.21.3',sha=bytes=>createHash('sha1').update(bytes).digest('hex')
 const bytes=value=>Buffer.from(JSON.stringify(value));
 async function fixture(context){const root=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-mclang-'));context.after(()=>fs.rm(root,{recursive:true,force:true}));return root;}
 
+test('版本下载自动准备中英文翻译，锁定来源、旧版和镜像失效均可复用离线缓存',async context=>{
+ const root=await fixture(context),routes=new Map(),hits=[],changes=[];
+ const fixtures=[['26.4.1','release','json','block.minecraft.cherry_log','樱花原木'],
+  ['1.12.2','release','lang','item.swordDiamond.name','钻石剑'],['26.4-rc-1','snapshot','json','block.minecraft.ember','余烬']];
+ const versions=fixtures.map(([id,type,format,key,value])=>{
+  const zip=new Zip(),legacy=format==='lang';
+  zip.addFile('assets/minecraft/lang/'+(legacy?'en_US.lang':'en_us.json'),legacy?Buffer.from(key+'=Diamond Sword'):bytes({[key]:'Sample'}));
+  const client=zip.toBuffer(),object=legacy?Buffer.from(key+'='+value):bytes({[key]:value});
+  const url='https://piston-meta.mojang.com/'+id;
+  const index=bytes({objects:{[legacy?'lang/zh_CN.lang':'minecraft/lang/zh_cn.json']:{hash:sha(object),size:object.length}}});
+  const meta=bytes({id,assetIndex:{url:url+'/index',sha1:sha(index),size:index.length},
+   downloads:{client:{url:url+'/client',sha1:sha(client),size:client.length}}});
+  routes.set(url,meta);routes.set(url+'/index',index);routes.set(url+'/client',client);
+  routes.set('https://resources.download.minecraft.net/'+sha(object).slice(0,2)+'/'+sha(object),object);
+  return {id,type,url,sha1:sha(meta)};
+ });
+ routes.set('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json',bytes({latest:{release:versions[0].id},versions}));
+ let unavailable=true;
+ const api=catalog(root,async url=>{
+  hits.push(url);
+  if(url.includes('bmclapi2.'))return new Response('bad mirror data');
+  if(unavailable&&url.includes('resources.download.'))return new Response(null,{status:503});
+  return new Response(routes.get(url),{status:routes.has(url)?200:404});
+ },(id,lang)=>changes.push([id,lang]));
+ await api.save({source:'bmclapi'});
+ await api.client('26.4.1');
+ assert.equal((await api.status()).jobs[0].state,'complete');
+ assert.equal((await api.status()).jobs[0].languageIssues[0].lang,'zh_cn');
+ assert.equal(await api.languages().readTemplate('26.4.1','zh_cn'),null);
+ unavailable=false;
+ await api.client('26.4.1');
+ const listed=await api.versions();
+ for(const row of listed.versions.slice(1))await api.downloadSource(row.ref);
+ const offline=catalog(root,async()=>{throw new Error('offline');});
+ for(const [id,,format,key,value] of fixtures){
+  const zh=await offline.languages().readTemplate(id,'zh_cn');
+  assert.equal(zh.template[key],value);assert.equal(zh.format,format);
+  assert.ok((await offline.languages().readTemplate(id,'en_us')).template[key]);
+  assert.equal(hits.filter(url=>url==='https://piston-meta.mojang.com/'+id+'/client').length,1);
+  assert.deepEqual(changes.filter(([version])=>version===id).map(([,code])=>code).sort(),
+   id==='26.4.1'?['en_us','zh_cn','zh_cn']:['en_us','zh_cn']);
+ }
+ const before=hits.length;
+ await api.prepareLanguages('26.4.1');
+ assert.equal(hits.length,before);
+});
+
+test('翻译页和版本管理器同时下载同一客户端，保留确认、资源解压和中文翻译',async context=>{
+ const root=await fixture(context),jar=new Zip();
+ jar.addFile('assets/minecraft/lang/en_us.json',bytes({hello:'Hello'}));
+ const client=jar.toBuffer(),translation=bytes({hello:'你好'});
+ const index=bytes({objects:{'minecraft/lang/zh_cn.json':{hash:sha(translation),size:translation.length}}});
+ const spec=(url,data)=>({url:'https://fixture.test/'+url,sha1:sha(data),size:data.length});
+ const descriptor=bytes({id:version,downloads:{client:spec('client',client)},assetIndex:spec('index',index)});
+ const manifest=bytes({latest:{release:version},versions:[{id:version,type:'release',...spec('descriptor',descriptor)}]});
+ const downloading=Promise.withResolvers(),release=Promise.withResolvers();
+ let transfers=0;
+ const api=catalog(root,async url=>{
+   if(url.endsWith('manifest_v2.json'))return new Response(manifest);
+   if(url.endsWith('/descriptor'))return new Response(descriptor);
+   if(url.endsWith('/client')){
+     transfers++;downloading.resolve();await release.promise;return new Response(client);
+   }
+   if(url.endsWith('/index'))return new Response(index);
+   if(url.endsWith(sha(translation)))return new Response(translation);
+   return new Response(null,{status:404});
+ });
+ const languages=api.languages();
+ const check=languages.update(version,'en_us'),confirmed=languages.update(version,'en_us',true);
+ assert.equal((await check).needsClientDownload,true);
+ await downloading.promise;
+ const complete=api.client(version);
+ release.resolve();
+ assert.equal((await confirmed).template.hello,'Hello');
+ await complete;
+ assert.equal(transfers,1);
+ assert.equal((await languages.readTemplate(version,'zh_cn')).template.hello,'你好');
+ assert.equal(JSON.parse(await fs.readFile(path.join(root,'extracted',version,'client.json'))).sha1,sha(client));
+});
+
+test('自动准备中的旧译文不能盖过随后手动刷新的修订',async context=>{
+ const root=await fixture(context),newer=bytes({title:'新修订'});
+ const index=bytes({objects:{'minecraft/lang/zh_cn.json':{hash:sha(newer),size:newer.length}}});
+ const service=createMcLang(root,{languageDescription:async()=>({
+   assetIndexSpec:{url:'https://fixture.test/index',sha1:sha(index),size:index.length},source:'official'
+ })},async url=>new Response(url.endsWith('/index')?index:newer));
+ const waiting=Promise.withResolvers(),release=Promise.withResolvers();
+ const slow=service.install(version,'zh_cn',{rev:'old',format:'json',source:'official'},async()=>{
+   waiting.resolve();await release.promise;return bytes({title:'旧修订'});
+ });
+ await waiting.promise;
+ const refresh=service.update(version,'zh_cn');
+ release.resolve();
+ await Promise.all([slow,refresh]);
+ assert.equal((await service.readTemplate(version,'zh_cn')).template.title,'新修订');
+});
+
+test('基岩项目直接使用归档语言，和同号 Java 缓存及项目覆写隔离',async context=>{
+ const temp=await fixture(context),root=path.join(temp,'bedrock');
+ const gameVersion='1.21.3',service=createMcLang(path.join(temp,'cache'),{},null);
+ await service.install(gameVersion,'zh_cn',{rev:'java',format:'json',source:'official'},()=>bytes({hello:'Java'}));
+ const variantSource={sourceId:'Mojang/bedrock-samples',edition:'bedrock',distribution:'bedrock',gameVersion,
+  channel:'release',revision:'fixture',digest:'a'.repeat(64)};
+ await core.create({root,name:'Bedrock',version:gameVersion,variantSource});
+ const ctx={root,version:gameVersion,edition:'bedrock',reader:{keys:['texts/zh_CN.lang','texts/en_US.lang'],
+  read:key=>key==='texts/zh_CN.lang'?Buffer.from('hello=基岩版\n'):null}};
+ const view=await service.open(ctx,'minecraft','zh_cn');
+ assert.equal(view.template.hello,'基岩版');
+ assert.equal(view.key,'texts/zh_CN.lang');
+ assert.deepEqual(view.availableLangs,['zh_cn','en_us']);
+ const saved=await service.saveOverrides(ctx,'minecraft','zh_cn',{hello:'你好'},view.templateRev,null,null,{allowLang:true,key:view.key});
+ assert.equal(saved.overrides.hello,'你好');
+ const patch={keys:['texts/zh_CN.lang'],read:()=>Buffer.from('title=增量标题\t##Note\n')};
+ const combined={...ctx,reader:{...ctx.reader,languageLayers:[patch,ctx.reader]}};
+ const merged=await service.open(combined,'minecraft','zh_cn');
+ assert.deepEqual(merged.template,{hello:'基岩版',title:'增量标题'});
+ const partial={...ctx,issues:[{name:'patch'}]};
+ assert.deepEqual((await service.open(partial,'minecraft','zh_cn')).unavailable,['patch']);
+ await assert.rejects(service.saveOverrides(partial,'minecraft','zh_cn',{title:'新标题'},merged.templateRev,merged.resourceRev,null,
+   {allowLang:true,key:view.key}),{code:'resource.error.conflict'});
+ assert.equal((await service.readTemplate(gameVersion,'zh_cn')).template.hello,'Java');
+});
+
 test('翻译页采用资源目录的命名空间规则和安全路径限制',async context=>{
  const temp=await fixture(context),root=path.join(temp,'project'),ctx={root,version},lang='en_us';
  await core.create({root,name:'Fixture',version});

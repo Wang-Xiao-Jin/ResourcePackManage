@@ -9,17 +9,121 @@ const {createLocaleState}=require('../locales.cjs');
 const {decode}=require('../texture-project.cjs');
 const {encodePng}=require('../tools/codec.cjs');
 const Zip=require('adm-zip');
+const {createHash}=require('node:crypto');
+
+async function openWorkspace(context,fixture,profile,root,skipCloseGuard=true){
+  const app=await launchWorkbench(profile,root,{sourceApp:true,offline:true,skipCloseGuard});
+  context.after(async()=>{
+    await app.close();
+    await fs.rm(fixture,{recursive:true,force:true});
+  });
+  return app;
+}
+
+test('中文资源筛选按模板实际版本加载，保持平铺、后缀与未绘制差集', {timeout:45000},async context=>{
+  const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-language-search-'));
+  const profile=path.join(fixture,'profile'),cache=path.join(profile,'official-clients'),root=path.join(fixture,'project');
+  await fs.mkdir(cache,{recursive:true});
+  const sha=data=>createHash('sha1').update(data).digest('hex');
+  const png=encodePng(1,1,Uint8Array.of(100,50,200,255));
+  const log='assets/minecraft/textures/block/cherry_log.png',top=log.replace('.png','_top.png');
+  const version='26.4.1',other='1.21.4',versions=[];
+  for(const [id,translation] of [[version,'樱花原木'],[other,'另一版原木']]){
+    const zip=new Zip();
+    zip.addFile(log,png);zip.addFile(top,png);
+    zip.addFile('assets/minecraft/blockstates/cherry_log.json',Buffer.from('{}'));
+    zip.addFile('assets/minecraft/lang/en_us.json',Buffer.from('{"block.minecraft.cherry_log":"Cherry Log"}'));
+    const client=zip.toBuffer();
+    const lang=Buffer.from(JSON.stringify({'block.minecraft.cherry_log':translation}));
+    const index=Buffer.from(JSON.stringify({objects:{'minecraft/lang/zh_cn.json':{hash:sha(lang),size:lang.length}}}));
+    const descriptor=Buffer.from(JSON.stringify({id,downloads:{client:{sha1:sha(client),size:client.length,url:'https://fixture.test/client'}},
+      assetIndex:{sha1:sha(index),size:index.length,url:'https://fixture.test/index'}}));
+    await fs.writeFile(path.join(cache,id+'.jar'),client);
+    await fs.writeFile(path.join(cache,sha(descriptor)+'.json'),descriptor);
+    await fs.writeFile(path.join(cache,'asset-index-'+sha(index)+'.json'),index);
+    const bucket=path.join(cache,'asset-objects',sha(lang).slice(0,2));
+    await fs.mkdir(bucket,{recursive:true});
+    await fs.writeFile(path.join(bucket,sha(lang)),lang);
+    versions.push({id,type:'release',sha1:sha(descriptor),url:'https://fixture.test/descriptor'});
+  }
+  await fs.writeFile(path.join(cache,'manifest.json'),JSON.stringify({latest:{release:version},versions}));
+  await core.create({root,name:'Translations',version,format:46});
+  await core.saveTexture(root,log,png,version);
+  const {defaults}=await core.readResourceTabConfig(root,version);
+  await core.saveResourceTabs(root,version,[...defaults,{...defaults[2],id:'alternate',officialRef:{
+    sourceId:'mojang-java',edition:'java',distribution:'java',channel:'release',gameVersion:other,revision:versions[1].sha1,digest:null
+  }}]);
+  const app=await openWorkspace(context,fixture,profile,root),page=await app.firstWindow();
+  page.setDefaultTimeout(10000);
+  const panel=id=>page.locator(`#resource-browser-dock [data-dock-panel="${id}"]`);
+  const select=id=>page.locator(`#resource-browser-dock [data-dock-tab="${id}"]`).click();
+  const search=async(id,term,count)=>{
+    const host=panel(id);
+    await select(id);await host.locator('.rb-flat').click();
+    await host.locator('.rb-kind option[value="ext:.png"]').waitFor({state:'attached'});
+    await host.locator('.rb-kind').evaluate(field=>{field.value='ext:.png';field.dispatchEvent(new Event('change'));});
+    await host.locator('.rb-search').fill(term);
+    await page.waitForFunction(({id,count})=>{
+      const host=document.querySelector(`[data-dock-panel="${id}"]`);
+      return host.querySelector('.rb-count').textContent===window.i18n.t('resource.itemCount',{count})&&host.querySelectorAll('[data-resource-key]').length===count;
+    },{id,count});
+    assert.equal(await host.locator('.rb-kind').inputValue(),'ext:.png');
+  };
+  await search('template','樱花',1);
+  assert.equal(await panel('template').locator('[data-resource-key]').getAttribute('data-resource-key'),top);
+  await search('template-full','樱花',2);
+  await search('alternate','另一版',2);
+  const labels=await page.evaluate(async()=>{
+    const refs=await window.studio['source:downloaded']('java');
+    return Promise.all(refs.value.map(async ref=>{
+      const templates=await window.workbench.models.listArchiveTemplates({ref});
+      const match=templates.value.find(row=>row.translationKey==='block.minecraft.cherry_log');
+      return [ref.gameVersion,match?.zhHans];
+    }));
+  });
+  assert.deepEqual(Object.fromEntries(labels),{[version]:'樱花原木',[other]:'另一版原木'});
+  await panel('alternate').locator('.rb-search').fill('樱花');
+  await page.waitForFunction(()=>document.querySelector('[data-dock-panel="alternate"] .rb-count').textContent===window.i18n.t('resource.itemCount',{count:0}));
+  await page.locator('#close-project').click();
+  await page.locator('#browse-version').click();
+  await page.locator(`#releases button[value="${version}"]`).click();
+  await page.locator('.rb-kind option[value="ext:.png"]').waitFor({state:'attached'});
+  await page.locator('.rb-flat').click();
+  await page.locator('.rb-search').fill('樱花');
+  await page.waitForFunction(()=>document.querySelector('.rb-graph-results [role=status]')?.textContent===window.i18n.t('graph.resultCount',{count:3}));
+  assert.deepEqual((await page.locator('[data-resource-key]').evaluateAll(rows=>rows.map(row=>row.dataset.resourceKey))).sort(),
+    [log,top,'assets/minecraft/blockstates/cherry_log.json'].sort());
+});
+
+test('基岩项目使用自己的模板和语言，按图集搜索并在翻译页读取原文', {timeout:30000},async context=>{
+  const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-bedrock-language-'));
+  const profile=path.join(fixture,'profile'),root=path.join(fixture,'project'),pack=path.join(fixture,'sample.mcpack');
+  const version='1.21.60',key='textures/blocks/wood_preview.png',zip=new Zip();
+  zip.addFile('texts/zh_CN.lang',Buffer.from('tile.cherry_log.name=樱花原木\n'));
+  zip.addFile('textures/terrain_texture.json',Buffer.from('{/* atlas */"texture_data":{"cherry_log":{"textures":"textures/blocks/wood_preview"}},}'));
+  zip.addFile(key,encodePng(1,1,Uint8Array.of(100,50,200,255)));
+  zip.writeZip(pack);
+  const reader=await require('../resource-sources.cjs').archiveSource(pack,{edition:'bedrock',gameVersion:version});
+  await core.create({root,name:'Bedrock translations',version,variantSource:reader.ref,sourceRoot:reader.root});
+  const app=await openWorkspace(context,fixture,profile,root),page=await app.firstWindow();
+  page.setDefaultTimeout(8000);
+  await page.locator('#resource-browser-dock [data-dock-tab="template-full"]').click();
+  const panel=page.locator('[data-dock-panel="template-full"]');
+  await panel.locator('.rb-search').fill('樱花');
+  await panel.locator('[data-resource-key]').waitFor();
+  assert.equal(await panel.locator('[data-resource-key]').getAttribute('data-resource-key'),key);
+  await page.locator('#mode-mc-lang').evaluate(button=>button.click());
+  await page.waitForFunction(()=>document.getElementById('mc-lang-rows').textContent.includes('tile.cherry_log.name'));
+  assert.ok(await page.locator('#mc-lang-update').isHidden());
+  assert.match(await page.locator('#mc-lang-status').textContent(),/texts\/zh_CN\.lang/);
+});
 
 test('独立窗口隔离项目，退出项目后仍能平铺和搜索归档', {timeout:45000},async context=>{
   const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-windows-'));
   const profile=path.join(fixture,'profile'),first=path.join(fixture,'first'),second=path.join(fixture,'second');
   await core.create({root:first,name:'Alpha',version:'1.21.3'});
   await core.create({root:second,name:'Beta',version:'1.21.4'});
-  const app=await launchWorkbench(profile,first,{sourceApp:true,offline:true,skipCloseGuard:false});
-  context.after(async()=>{
-    await app.close();
-    await fs.rm(fixture,{recursive:true,force:true});
-  });
+  const app=await openWorkspace(context,fixture,profile,first,false);
   const a=await app.firstWindow();
   a.setDefaultTimeout(8000);
   await a.waitForFunction(()=>document.getElementById('project-name')?.textContent==='Alpha');
@@ -65,7 +169,9 @@ test('基岩模板来源读取中切库，返回后能显示归档模板', {time
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-bedrock-gallery-'));
   const app=await launchWorkbench(profile,undefined,{sourceApp:true,offline:true});
   context.after(async()=>{await app.close();await fs.rm(profile,{recursive:true,force:true});});
-  await app.evaluate(({ipcMain})=>{
+  const page=await app.firstWindow();
+  await (await app.browserWindow(page)).evaluate(win=>{
+    const ipcMain=win.webContents.ipc;
     const ref={sourceId:'Mojang/bedrock-samples',edition:'bedrock',distribution:'bedrock',gameVersion:'1.21.60',
       channel:'release',revision:'a'.repeat(40),digest:'b'.repeat(64)};
     const selected={ref,cached:true,root:'resource_pack',roots:['resource_pack']};
@@ -97,7 +203,6 @@ test('基岩模板来源读取中切库，返回后能显示归档模板', {time
       });
     }
   });
-  const page=await app.firstWindow();
   page.setDefaultTimeout(6000);
   await page.locator('#home-entity-presets').click();
   assert.equal(await page.locator('#creator-template-kind-filter button').count(),5);
@@ -105,7 +210,8 @@ test('基岩模板来源读取中切库，返回后能显示归档模板', {time
   const java=page.locator('[data-creator-edition="java"]'),bedrock=page.locator('[data-creator-edition="bedrock"]');
   await bedrock.click();
   await app.evaluate(()=>globalThis.bedrockGalleryReading);
-  assert.equal(await page.locator('#creator-template-sources select').first().isDisabled(),true);
+  const picker=page.locator('#creator-template-sources .cw-source-picker-trigger');
+  assert.equal(await picker.isDisabled(),true);
   await java.click();
   await bedrock.click();
   await app.evaluate(()=>globalThis.releaseBedrockGallery());
@@ -121,14 +227,16 @@ test('基岩模板来源读取中切库，返回后能显示归档模板', {time
   await page.locator('#creator-preset-grid [data-family="fixture_badge"]').click();
   await bedrock.click();
   assert.equal(await rock.getAttribute('aria-pressed'),'true');
-  assert.equal(await page.locator('#creator-template-sources select').first().isEnabled(),true);
+  assert.equal(await picker.isEnabled(),true);
 });
 
 test('网易来源管理比较时传递已保存引用及本轮增量所选根', {timeout:30000},async context=>{
   const profile=await fs.mkdtemp(path.join(os.tmpdir(),'rpm-netease-source-center-'));
   const app=await launchWorkbench(profile,undefined,{sourceApp:true,offline:true});
   context.after(async()=>{await app.close();await fs.rm(profile,{recursive:true,force:true});});
-  await app.evaluate(({ipcMain})=>{
+  const page=await app.firstWindow();
+  await (await app.browserWindow(page)).evaluate(win=>{
+    const ipcMain=win.webContents.ipc;
     const ref={edition:'bedrock',sourceId:'netease-configured',distribution:'netease',gameVersion:'1.21.50',
       revision:'saved',digest:'a'.repeat(64),channel:'release'};
     const preview={...ref,sourceId:'Mojang/bedrock-samples',distribution:'bedrock',gameVersion:'1.21.80.20',
@@ -150,14 +258,15 @@ test('网易来源管理比较时传递已保存引用及本轮增量所选根',
       return original(event,action,...args);
     });
   });
-  const page=await app.firstWindow();
+  page.setDefaultTimeout(6000);
   await page.locator('#settings').click();
   await page.locator('#nav-clients').click();
   await page.locator('[data-settings-source-edition="netease"]').click();
-  await page.locator('#version-source-list').selectOption('0');
-  await page.locator('#version-source-preview').selectOption('0');
+  await page.locator('#configure-netease-btn').click();
+  await page.locator('#version-source-list').selectOption({index:1},{force:true});
+  await page.locator('#version-source-preview').selectOption({index:1},{force:true});
   await page.locator('#version-source-add-layer').click();
-  await page.locator('#version-source-layer-root').selectOption('second');
+  await page.locator('#version-source-layer-root').selectOption('second',{force:true});
   await page.locator('#version-source-layer-root-field').waitFor({state:'hidden'});
   await page.locator('#version-source-compare').click();
   await page.locator('#version-source-first-diff ul').waitFor({state:'attached'});

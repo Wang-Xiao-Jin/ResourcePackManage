@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
-const { modelError, parseObject, emptyModel, validateModel } = require('./ir.cjs');
+const { modelError, parseObject, parseArchiveIndex, emptyModel, validateModel } = require('./ir.cjs');
 const { parseJavaModel, writeJavaModel } = require('./java-model.cjs');
 const { parseBlockstates } = require('./blockstates.cjs');
 const { parseBbModel, writeBbModel, bbModelToJava } = require('./bbmodel.cjs');
@@ -16,6 +16,7 @@ const { normalizeProjectNotes } = require('../project-notes.cjs');
 const { convertModel, detectModelFormat } = require('./model-conversion.cjs');
 const { parseJemModel } = require('./jem-model.cjs');
 const { archiveEntries, oakSignId } = require('./cem-provider.cjs');
+const { archiveLabels } = require('../resource-names.cjs');
 
 const projectFile = 'model.project.json';
 const overlayPresets = require('./overlay-presets.json');
@@ -23,17 +24,6 @@ const { skinLayers } = require('./skin-layers.cjs');
 const imageLimits = { maxPixels: 4096 ** 2, maxWidth: 4096, maxHeight: 4096 };
 const imageKey = reference => resourceReference(reference, 'textures', '.png');
 const modelKey = reference => resourceReference(reference, 'models', '.json');
-
-function parseArchiveIndex(bytes) {
-  const stringsOrComments = /"(?:\\[\s\S]|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g;
-  const text = String(bytes).replace(stringsOrComments, token => token.startsWith('/') ? ' ' : token);
-  return parseObject(text.replace(/"(?:\\[\s\S]|[^"\\])*"|,(?=\s*[}\]])/g, (token, offset) => {
-    if (token !== ',') return token;
-    let previous = offset - 1;
-    while (previous >= 0 && /\s/.test(text[previous])) previous--;
-    return previous >= 0 && !'[{,:'.includes(text[previous]) ? '' : token;
-  }));
-}
 
 function overlayGeometryPreset(id, geometryRef, template) {
   if (!template) return geometryRef;
@@ -1376,6 +1366,7 @@ function createModelService(io) {
   async function listArchiveTemplates(req) {
     const reader = await archiveReader(req);
     if (reader.entries) return reader.entries;
+    const labels = await archiveLabels(reader, await io.readArchiveLanguages?.(reader));
     const families = new Map();
     for (const family of listEntityTemplateCatalog()) for (const version of family.editions[reader.ref.edition] ?? []) {
       for (const variant of version.originalVariants) {
@@ -1396,7 +1387,7 @@ function createModelService(io) {
         const entries = kind === 'block' ? raw : raw.texture_data ?? {};
         for (const [id, value] of Object.entries(entries)) {
           if (!value?.textures) continue;
-          definitions.push({ key, kind, label: id, variantId: `${key}#${id}`, archiveVariant: id,
+          definitions.push({ key, kind, label: id, ...labels(kind, id), variantId: `${key}#${id}`, archiveVariant: id,
             familyId: `${kind}:${id}`, ref: reader.ref });
         }
       }
@@ -1410,7 +1401,7 @@ function createModelService(io) {
         const familyId = bundledFamilies.has(id) ? id : description.identifier;
         for (const [alias, identifier] of Object.entries(description.geometry ?? {})) {
           if (typeof identifier !== 'string') continue;
-          definitions.push({ key, familyId, kind: 'entity', label: id.replaceAll('_', ' '), ref: reader.ref,
+          definitions.push({ key, familyId, kind: 'entity', label: id.replaceAll('_', ' '), ...labels('entity', id), ref: reader.ref,
             variantId: `${key}#${alias}`, archiveVariant: alias, geometryId: identifier });
         }
       }
@@ -1429,25 +1420,10 @@ function createModelService(io) {
       'glazed_terracotta', 'tinted_leaves',
     ]);
     const abstractItemModels = new Set(['generated', 'handheld', 'handheld_rod', 'handheld_mace']);
-    const langZh = {};
-    const langEn = {};
-    const loadJsonLang = async (key, target) => {
-      if (!reader.keys.includes(key)) return;
-      try { Object.assign(target, parseObject(await reader.read(key))); } catch {}
-    };
-    if (reader.ref.edition === 'java') {
-      await loadJsonLang('assets/minecraft/lang/zh_cn.json', langZh);
-      await loadJsonLang('assets/minecraft/lang/en_us.json', langEn);
-    }
     const labelForArchiveKey = (key, kind) => {
       const stem = modelStem(key);
       const ns = /^assets\/([^/]+)\//.exec(key)?.[1] ?? 'minecraft';
-      const prefix = kind === 'item' ? 'item' : 'block';
-      const langKey = `${prefix}.${ns}.${stem}`;
-      const altKey = `${prefix === 'item' ? 'block' : 'item'}.${ns}.${stem}`;
-      const zh = typeof langZh[langKey] === 'string' ? langZh[langKey] : typeof langZh[altKey] === 'string' ? langZh[altKey] : undefined;
-      const en = typeof langEn[langKey] === 'string' ? langEn[langKey] : typeof langEn[altKey] === 'string' ? langEn[altKey] : undefined;
-      return { stem, zh, en: en ?? stem.replaceAll('_', ' ') };
+      return { label: stem.replaceAll('_', ' '), ...labels(kind, stem, ns) };
     };
     const isAbstractJavaModel = (key) => {
       const blockMatch = /^assets\/[^/]+\/models\/block\/([a-z0-9_.-]+)\.json$/i.exec(key);
@@ -1502,19 +1478,15 @@ function createModelService(io) {
               const [, ns, blockId] = bsMatch;
               const info = labelForArchiveKey(key, 'block');
               return [{ key, ref: reader.ref, kind: 'block', familyId: `block:${ns}:${blockId}`,
-                label: info.en, ...(info.zh && { zhHans: info.zh }), variantLabel: info.zh ?? info.en, priority: 0 }];
+                ...info, variantLabel: info.zhHans ?? info.label, priority: 0 }];
             }
             const owner = javaBlockModelOwner.get(key);
             if (owner) {
-              const ownerInfo = labelForArchiveKey(owner.bsKey, 'block');
-              const selfInfo = labelForArchiveKey(key, 'block');
               return [{ key, ref: reader.ref, kind: 'block', familyId: `block:${owner.ns}:${owner.blockId}`,
-                label: ownerInfo.en, ...(ownerInfo.zh && { zhHans: ownerInfo.zh }),
-                variantLabel: selfInfo.stem, priority: 1 }];
+                ...labelForArchiveKey(owner.bsKey, 'block'), variantLabel: modelStem(key), priority: 1 }];
             }
           }
-          const info = labelForArchiveKey(key, kind);
-          return [{ key, ref: reader.ref, kind, label: info.en, ...(info.zh && { zhHans: info.zh }), priority: 2 }];
+          return [{ key, ref: reader.ref, kind, ...labelForArchiveKey(key, kind), priority: 2 }];
         })()
         : []));
     javaArchiveEntries.sort((a, b) => (a.priority ?? 2) - (b.priority ?? 2));

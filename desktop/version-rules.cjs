@@ -65,6 +65,16 @@ function classifyResourceIcon(key, kind) {
   if (['atlases','particles'].includes(category)) return descriptor.iconKey;
   return kind === 'text' ? 'fileText' : 'fileBinary';
 }
+const woods=['oak','spruce','birch','jungle','acacia','dark_oak'];
+const colors=['white','orange','magenta','light_blue','yellow','lime','pink','gray','silver','cyan','purple','blue','brown','green','red','black'];
+const blockNames=Object.fromEntries([
+  ...woods.flatMap(wood=>[[`planks_${wood}`,`${wood}_planks`],[`log_${wood}`,`${wood}_log`],[`log_${wood}_top`,`${wood}_log_top`],[`leaves_${wood}`,`${wood}_leaves`],[`sapling_${wood}`,`${wood}_sapling`]]),
+  ...colors.map(color=>[`wool_colored_${color}`,`${color==='silver'?'light_gray':color}_wool`]),
+  ['stonebrick','stone_bricks'],['grass_top','grass_block_top'],['grass_side','grass_block_side'],['brick','bricks'],['web','cobweb']
+]);
+const itemNames={apple_golden:'golden_apple',fish_cod_raw:'cod',fish_cod_cooked:'cooked_cod',fish_salmon_raw:'salmon',fish_salmon_cooked:'cooked_salmon',porkchop_raw:'porkchop',porkchop_cooked:'cooked_porkchop',beef_raw:'beef',beef_cooked:'cooked_beef',chicken_raw:'chicken',chicken_cooked:'cooked_chicken'};
+const legacyTextureNames={block:blockNames,item:itemNames};
+
 function parseLangFile(text) {
   return Object.fromEntries(text.replace(/^\uFEFF/,'').split(/\r\n|\r|\n/).flatMap(line => {
     const separator = line.indexOf('=');
@@ -113,4 +123,4 @@ function javaRuleContributions() {
   return {history, conversion, search: []};
 }
 module.exports = {profiles,resolveVersionFormat,normalizeFormatTuple,compareFormat,versionFeatures,overlayDirectory,
-  STANDARD_ASSET_CATEGORIES,classifyResourceIcon,parseLangFile,serializeLangFile,listVersionProfiles,javaRuleContributions};
+  STANDARD_ASSET_CATEGORIES,classifyResourceIcon,parseLangFile,serializeLangFile,listVersionProfiles,javaRuleContributions,legacyTextureNames};

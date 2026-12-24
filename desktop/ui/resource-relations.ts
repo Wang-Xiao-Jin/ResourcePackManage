@@ -6,7 +6,7 @@ namespace ResourceRelations {
   type Edge={id:string;from:string;to:string;kind:string;declaration:string;hit:Candidate|null;missing:boolean;candidates:Candidate[];
     context?:{partId?:string;boneId?:string;faceId?:string;slotId?:string;uv?:number[]}};
   type Match={node:Node;path:string[];reasons:{kind:string;pluginId?:string;ruleId?:string}[]};
-  export type Result={matches:Match[];endpoints:Node[];
+  export type Result={matches:Match[];endpoints:Node[];browserKeys?:string[];
     edges:Edge[];total:number;nextCursor:string|null;stale:boolean;degraded:boolean;diagnostics:{file?:string;message?:string;error?:string}[]};
   export type Filters={namespace?:string;overlay?:string;browserKind?:string;scope?:string;browserKeys?:string[];drawn?:boolean;repair?:boolean;noted?:boolean;missing?:boolean};
   export type Query={mode?:Mode;query?:string;pluginId?:string;nodeId?:string;depth?:number;direction?:'out'|'in'|'both';filters?:Filters;cursor?:string|null};
@@ -121,7 +121,7 @@ namespace ResourceRelations {
       if(focused)nodes.get(focused)?.focus();
     }};
   }
-  export function results(host:HTMLElement,options:Options,visual=false,showMatches?:(matches:Match[],query:Query)=>(match:Match)=>boolean){
+  export function results(host:HTMLElement,options:Options,visual=false,showMatches?:(matches:Match[],query:Query,browserKeys?:string[])=>(match:Match)=>boolean,onState?:(state:'loading'|'error')=>void){
     let token=0,current:Query={},cursor:string|null=null;
     const matches=new Map<string,Match>(),edges=new Map<string,Edge>();
     const canvasNodes=new Map<string,Node>();
@@ -155,7 +155,10 @@ namespace ResourceRelations {
     async function render(query:Query,append=false){
       current=query;
       const requestId=++token;
-      if(!append){cursor=null;matches.clear();edges.clear();canvasNodes.clear();list.replaceChildren();canvas?.draw(canvasNodes,edges,false);}
+      if(!append){
+        cursor=null;matches.clear();edges.clear();canvasNodes.clear();list.replaceChildren();canvas?.draw(canvasNodes,edges,false);
+        onState?.('loading');
+      }
       more.hidden=true;
       status.textContent=t('graph.loading');
       controls.hidden=!!showMatches&&query.mode==='default';
@@ -204,12 +207,16 @@ namespace ResourceRelations {
           drawDetail();
         }else{
           const rows=[...matches.values()];
-          const showCard=showMatches?.(rows,query);
+          const showCard=showMatches?.(rows,query,result.browserKeys);
           list.replaceChildren(...(showCard?rows.filter(showCard):rows).map(renderCard));
         }
         return true;
       }catch(error){
-        if(requestId===token){status.textContent=String(error);more.hidden=!cursor;}
+        if(requestId===token){
+          if(!append)onState?.('error');
+          status.textContent=String(error);
+          status.append(button('settings.clients.retry',()=>void render(current,append)));
+        }
         return false;
       }
     }

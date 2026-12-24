@@ -4,7 +4,7 @@ const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const Zip = require('adm-zip');
 const {assetKey,extractAssets}=require('./client-assets.cjs');
-const {archiveSource,templateKey}=require('./resource-sources.cjs');
+const {archiveSource,templateKey,textLimit}=require('./resource-sources.cjs');
 const {sourceRef,coverage}=require('./source-catalog.cjs');
 
 const manifestUrl = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
@@ -66,11 +66,11 @@ function readClient(file,id) {
   if(!format && /^1\.(13|14)(\.|$)/.test(id)) format=4;
   return {format,keys:new Set(zip.getEntries().filter(entry=>!entry.isDirectory&&entry.entryName.startsWith('assets/')).map(entry=>entry.entryName))};
 }
-function catalog(directory,fetcher) {
+function catalog(directory,fetcher,onLanguageChange) {
   let manifest,offline=false;
   async function write(name,bytes){await fs.mkdir(directory,{recursive:true});const file=path.join(directory,name),temp=file+'.'+randomUUID();try{await fs.writeFile(temp,bytes,{flag:'wx'});await fs.rename(temp,file);}finally{await fs.rm(temp,{force:true});}return file;}
   async function remote(url,timeout){const response=await fetcher(url,{signal:AbortSignal.timeout(timeout)});if(!response.ok)throw localizedError('official.error.officialHttp',{status:response.status});return Buffer.from(await response.arrayBuffer());}
-  async function remoteWithFallback(url,timeout){
+  async function remoteWithFallback(url,timeout,valid){
     const candidates=settings.source==='auto'
       ?[javaMirrorRewrite(url,'bmclapi'),url]
       :settings.source==='bmclapi'
@@ -78,7 +78,11 @@ function catalog(directory,fetcher) {
         :[url];
     let lastError;
     for(const candidate of [...new Set(candidates)]){
-      try{return await remote(candidate,timeout);}catch(error){lastError=error;}
+      try{
+        const data=await remote(candidate,timeout);
+        if(!valid(data))throw localizedError('official.error.invalidDownload');
+        return data;
+      }catch(error){lastError=error;}
     }
     throw lastError;
   }
@@ -86,12 +90,13 @@ function catalog(directory,fetcher) {
     if(!manifest||refresh){
       try{
         const urls=settings.source==='auto'||settings.source==='bmclapi'?[bmclapiManifestUrl,manifestUrl]:[manifestUrl];
-        let bytes,lastErr;
-        for(const url of urls){try{bytes=await remote(url,12000);break;}catch(error){lastErr=error;}}
-        if(!bytes)throw lastErr;
-        const parsed=JSON.parse(bytes);
-        if(!parsed.versions?.some(entry=>entry.type==='release'&&entry.id===parsed.latest?.release))throw localizedError('official.error.invalidManifest');
-        await write('manifest.json',bytes);manifest=parsed;offline=false;
+        for(const url of urls){
+          try{
+            const bytes=await remote(url,12000),parsed=JSON.parse(bytes);
+            if(!parsed.versions?.some(entry=>entry.type==='release'&&entry.id===parsed.latest?.release))throw localizedError('official.error.invalidManifest');
+            await write('manifest.json',bytes);manifest=parsed;offline=false;break;
+          }catch(error){if(url===manifestUrl)throw error;}
+        }
       }catch(error){offline=true;if(!manifest){try{manifest=JSON.parse(await fs.readFile(path.join(directory,'manifest.json'),'utf8'));}catch{throw error;}}}
     }
     return {ids:manifest.versions.filter(entry=>entry.type==='release').map(entry=>entry.id),latest:manifest.latest.release,offline};
@@ -100,7 +105,7 @@ function catalog(directory,fetcher) {
     if(!/^[a-f0-9]{40}$/.test(sha1)||new URL(url).protocol!=='https:')throw localizedError('official.error.invalidFileSpec');
     const valid=data=>(size===undefined||data.length===size)&&createHash('sha1').update(data).digest('hex')===sha1;
     const file=path.join(directory,name);try{const data=await fs.readFile(file);if(valid(data))return file;}catch(error){if(error.code!=='ENOENT')throw error;}
-    const data=await remoteWithFallback(url,timeout);if(!valid(data))throw localizedError('official.error.invalidDownload');return write(name,data);
+    return write(name,await remoteWithFallback(url,timeout,valid));
   }
   const legacySources=new Map([['官方','official'],['BMCLAPI','bmclapi'],['自定义','custom'],['自动','auto']]);
   const jobs=new Map(),local=new Map();let settings={source:'official',custom:'',bedrockSource:'auto',bedrockCustom:'',neteaseMirror:''},tail=Promise.resolve();
@@ -214,7 +219,8 @@ function catalog(directory,fetcher) {
     }
     const file=await lockedJobs.get(spec.sha1),lockedRef=javaRef(entry,spec.sha1);
     const reader=await archiveSource(file,{edition:'java',ref:lockedRef});
-    return {file,ref:lockedRef,keys:reader.keys,coverage:javaCoverage(lockedRef,reader.keys)};
+    const {issues:languageIssues}=await prepareLanguages(ref.gameVersion,reader,{retry:true});
+    return {file,ref:lockedRef,keys:reader.keys,coverage:javaCoverage(lockedRef,reader.keys),languageIssues};
   }
   const hashes=new Map(),extractions=new Map();
   async function prepareAssets(id,sha1){
@@ -241,24 +247,30 @@ function catalog(directory,fetcher) {
     if(!assetKey(key)||!hashes.has(id))return null;
     return new Zip(path.join(directory,id+'.jar')).readFile(key);
   }
-  const assetIndexes=new Map(),assetDescriptors=new Map();
-  async function templateAssetIndex(id,download=false){
-    await ready;checkId(id);
-    let spec=assetDescriptors.get(id);
+  const assetIndexes=new Map(),assetDescriptors=new Map(),assetTransfers=new Map();
+  function shareTransfer(hash,work){
+    if(!assetTransfers.has(hash))assetTransfers.set(hash,work().finally(()=>assetTransfers.delete(hash)));
+    return assetTransfers.get(hash);
+  }
+  async function templateAssetIndex(id,download=false,entry){
+    await ready;
+    entry??=manifest?.versions.find(item=>item.id===id);
+    const revision=entry?.sha1??id;
+    let spec=assetDescriptors.get(revision);
     if(!spec){
       let list=manifest;
       try{list??=JSON.parse(await fs.readFile(path.join(directory,'manifest.json'),'utf8'));}
       catch(error){if(error.code==='ENOENT')return null;throw error;}
-      try{({assetIndexSpec:spec}=await versionDescription(id,list));}
+      try{({assetIndexSpec:spec}=await versionDescription(id,list,entry));}
       catch(error){if(error.code==='ENOENT'||error.messageKey==='official.error.notListed')return null;throw error;}
       if(!spec||!/^[a-f0-9]{40}$/.test(spec.sha1)||!Number.isSafeInteger(spec.size)||spec.size<1||spec.size>32*1024*1024)return null;
-      assetDescriptors.set(id,spec);
+      assetDescriptors.set(revision,spec);
     }
     if(assetIndexes.has(spec.sha1))return assetIndexes.get(spec.sha1);
     const name=`asset-index-${spec.sha1}.json`;
     let bytes;
     try{
-      const file=download?await verified(name,spec.url,spec.sha1,spec.size,20000):path.join(directory,name);
+      const file=download?await shareTransfer(name,()=>verified(name,spec.url,spec.sha1,spec.size,20000)):path.join(directory,name);
       const stat=await fs.lstat(file);
       if(stat.isSymbolicLink()||!stat.isFile()||stat.size!==spec.size)return null;
       bytes=await fs.readFile(file);
@@ -286,28 +298,121 @@ function catalog(directory,fetcher) {
         if(valid(bytes))return bytes;
       }
     }catch(error){if(error.code!=='ENOENT')throw error;}
-    const response=await fetcher(`https://resources.download.minecraft.net/${relative}`,{signal:AbortSignal.timeout(60000)});
-    if(!response.ok||!response.body)throw localizedError('official.error.downloadHttp',{status:response.status});
-    const chunks=[];let total=0;
-    for await(const chunk of response.body){
-      total+=chunk.length;
-      if(total>size)throw localizedError('official.error.downloadSize');
-      chunks.push(chunk);
+    return shareTransfer(relative,()=>downloadAsset(relative,filename,size,valid));
+  }
+  async function downloadAsset(relative,filename,size,valid){
+    const url=`https://resources.download.minecraft.net/${relative}`;
+    const urls=['auto','bmclapi'].includes(settings.source)?[javaMirrorRewrite(url,'bmclapi'),url]:[url];
+    let bytes;
+    for(const candidate of urls){
+      try{
+        const response=await fetcher(candidate,{signal:AbortSignal.timeout(20000)});
+        if(!response.ok||!response.body)throw localizedError('official.error.downloadHttp',{status:response.status});
+        const chunks=[];let total=0;
+        for await(const chunk of response.body){
+          total+=chunk.length;
+          if(total>size)throw localizedError('official.error.downloadSize');
+          chunks.push(chunk);
+        }
+        bytes=Buffer.concat(chunks,total);
+        if(!valid(bytes))throw localizedError('official.error.checksumMismatch');
+        break;
+      }catch(error){if(candidate===url)throw error;}
     }
-    const bytes=Buffer.concat(chunks,total);
-    if(!valid(bytes))throw localizedError('official.error.checksumMismatch');
-    await fs.mkdir(path.dirname(file),{recursive:true});
+    await fs.mkdir(path.dirname(path.join(directory,filename)),{recursive:true});
     await write(filename,bytes);
     return bytes;
+  }
+  let languageCache;
+  const languageStates=new Map();
+  function languages(){
+    return languageCache??=require('./mc-lang.cjs').createMcLang(path.join(directory,'mc-lang'),api,fetcher,(id,lang)=>{
+      const state=languageStates.get(id);
+      if(state){
+        state.issues=state.issues.filter(issue=>issue.lang!==lang);
+        if(state.pending){state.changed.add(lang);return;}
+      }
+      onLanguageChange?.(id,lang);
+    });
+  }
+  function languageStatus(id){
+    const state=languageStates.get(id);
+    return {pending:!!state?.pending,issues:state?.issues??[]};
+  }
+  async function installLanguages(id,reader,entry,state){
+    const locales=new Map(),service=languages();
+    for(const key of reader.languageKeys??reader.keys){
+      const match=/^(?:assets\/minecraft\/)?lang\/(en_us|zh_cn)\.(json|lang)$/i.exec(key);
+      if(match)locales.set(match[1].toLowerCase(),{key,format:match[2].toLowerCase()});
+    }
+    const codes=['en_us','zh_cn'];
+    const tasks=codes.map(async lang=>{
+      const bundled=locales.get(lang);
+      if(bundled){
+        const {key,format}=bundled;
+        return service.install(id,lang,{format,rev:reader.ref.digest+':'+key,source:'client'},()=>reader.read(key,textLimit));
+      }
+      const assets=await templateAssetIndex(id,true,entry);
+      const availableLangs=[],candidates=[];
+      for(const [key,item] of assets??[]){
+        const match=/^assets\/minecraft\/lang\/([a-z]{2,3}(?:_[a-z0-9]{2,8}){1,3})\.(json|lang)$/i.exec(key);
+        if(!match)continue;
+        availableLangs.push(match[1].toLowerCase());
+        if(match[1].toLowerCase()===lang)candidates.push({item,format:match[2].toLowerCase()});
+      }
+      const translation=candidates.find(value=>value.format==='json')??candidates[0];
+      if(!translation)throw localizedError('mcLang.missing');
+      const {item,format}=translation;
+      return service.install(id,lang,{format,rev:item.hash,source:settings.source==='bmclapi'?'bmclapi':'official',availableLangs},
+        ()=>readIndexedAsset(item,textLimit));
+    });
+    const results=await Promise.allSettled(tasks);
+    for(const [index,result] of results.entries()){
+      if(result.status==='rejected')state.issues.push({lang:codes[index],message:result.reason.message});
+    }
+  }
+  async function prepareLanguages(id,reader,{retry=false}={}){
+    const list=await localManifest().catch(error=>{
+      languageStates.set(id,{issues:[{lang:'zh_cn',message:error.message}]});
+      return null;
+    });
+    const entry=list?.versions.find(item=>item.id===id&&(!reader||item.sha1===reader.ref.revision));
+    if(!entry)return {issues:languageStates.get(id)?.issues??[]};
+    const previous=languageStates.get(id);
+    if(previous?.pending){
+      await previous.pending;
+      if(previous.revision!==entry.sha1)return prepareLanguages(id,reader,{retry});
+      return {issues:previous.issues};
+    }
+    if(previous?.revision===entry.sha1&&!retry&&(!previous.issues.length||Date.now()-previous.time<60000))return {issues:previous.issues};
+    const state={revision:entry.sha1,issues:[],changed:new Set()};
+    languageStates.set(id,state);
+    state.pending=(async()=>{
+      if(!reader&&local.get(id)?.status==='unverified'){
+        const spec=await descriptor(id,undefined,entry);
+        if(!await verifyLocal(id,spec))throw localizedError('official.error.redownload');
+      }
+      if(!reader)reader=await cachedArchive(javaRef(entry),true);
+      if(!reader){languageStates.delete(id);return;}
+      await installLanguages(id,reader,entry,state);
+    })().catch(error=>{state.issues.push({lang:'zh_cn',message:error.message});});
+    await state.pending;
+    state.pending=null;state.time=Date.now();
+    if(state.issues.length)state.changed.add('zh_cn');
+    for(const lang of state.changed)onLanguageChange?.(id,lang);
+    return {issues:state.issues};
   }
   async function templateAssets(id,localArchive){
     if(id===compatibleVersion)return localArchive??null;
     await ready;checkId(id);
-    const jar=hashes.has(id)?await archiveSource(path.join(directory,id+'.jar')):null;
+    const list=await localManifest(),entry=list?.versions.find(item=>item.id===id);
+    const jar=hashes.has(id)?await archiveSource(path.join(directory,id+'.jar')):
+      entry?await cachedArchive(javaRef(entry),true).catch(error=>{if(error.code!=='ENOENT')throw error;return null;}):null;
     const assets=await templateAssetIndex(id);
     if(!localArchive&&!jar&&!assets)return null;
     const keys=[...new Set([...(localArchive?.keys??[]),...(jar?.keys??[]),...(assets?.keys()??[])])];
-    return {keys,async read(key,limit){
+    return {keys,languageRef:{edition:'java',sourceId:'mojang-java',gameVersion:id},
+      languageKeys:[...(localArchive?.keys??[]),...(jar?.keys??[])].filter(key=>key.includes('/lang/')),async read(key,limit){
       if(!templateKey(key))return null;
       const bundled=await localArchive?.read(key,limit)??await jar?.read(key,limit);
       return bundled??(assets?.has(key)?await readIndexedAsset(assets.get(key),limit):null);
@@ -344,12 +449,35 @@ function catalog(directory,fetcher) {
   }
   async function languageDescription(id){await ready;checkId(id);const {offline}=await releases(true);return {...await versionDescription(id),offline,source:settings.source==='bmclapi'?'bmclapi':'official'};}
   async function verifyLocal(id,spec){const file=path.join(directory,id+'.jar');const stat=await fs.stat(file);const good=await verifiedClientFile(file,spec);if(good)hashes.set(id,spec.sha1);else hashes.delete(id);local.set(id,{id,size:stat.size,status:good?'verified':'verification-failed'});return good;}
-  const ready=(async()=>{await fs.mkdir(directory,{recursive:true});for(const cfg of ['download-source.json','下载源.json']){try{const saved=JSON.parse(await fs.readFile(path.join(directory,cfg),'utf8'));settings=validateSource({...saved,source:legacySources.get(saved.source)??saved.source});}catch{continue;}break;}let cached;try{cached=JSON.parse(await fs.readFile(path.join(directory,'manifest.json'),'utf8'));}catch{}for(const name of await fs.readdir(directory)){if(!name.endsWith('.jar'))continue;const id=name.slice(0,-4),file=legacyClientFile(id);if(!file||!(/^\d[\w.-]*$/.test(id)||cached?.versions?.some(entry=>entry.id===id)))continue;try{await verifyLocal(id,await descriptor(id,cached));}catch{local.set(id,{id,size:(await fs.stat(file)).size,status:'unverified'});}}})();
+  const ready=(async()=>{
+    await fs.mkdir(directory,{recursive:true});
+    for(const cfg of ['download-source.json','下载源.json']){
+      try{
+        const saved=JSON.parse(await fs.readFile(path.join(directory,cfg),'utf8'));
+        settings=validateSource({...saved,source:legacySources.get(saved.source)??saved.source});break;
+      }catch{continue;}
+    }
+    let cached;
+    try{cached=JSON.parse(await fs.readFile(path.join(directory,'manifest.json'),'utf8'));}catch{}
+    for(const name of await fs.readdir(directory)){
+      if(!name.endsWith('.jar'))continue;
+      const id=name.slice(0,-4),file=legacyClientFile(id);
+      if(!file||/^[a-f0-9]{40}$/.test(id)||!(/^\d[\w.-]*$/.test(id)||cached?.versions?.some(entry=>entry.id===id)))continue;
+      try{await verifyLocal(id,await descriptor(id,cached));}
+      catch{local.set(id,{id,size:(await fs.stat(file)).size,status:'unverified'});}
+    }
+  })();
   function enqueue(id,mode='normal',languageSpec=null){
-    checkId(id);const previous=jobs.get(id);if(previous&&['queued','downloading','verifying'].includes(previous.state))return previous;
-    const controller=new AbortController(),job={id,state:'queued',done:0,total:0,source:'',error:'',controller};jobs.set(id,job);
+    checkId(id);
+    const previous=jobs.get(id);
+    if(previous&&['queued','downloading','verifying'].includes(previous.state)){
+      if(!languageSpec)previous.prepareAssets=true;
+      return previous;
+    }
+    const controller=new AbortController(),job={id,state:'queued',done:0,total:0,source:'',error:'',controller,prepareAssets:!languageSpec};
+    jobs.set(id,job);
     let clientHash;
-    job.promise=tail.then(async()=>{await ready;const signal=controller.signal;signal.throwIfAborted();const config={...settings};job.source=languageSpec?'official':config.source;if(!languageSpec)await releases();const spec=languageSpec??await descriptor(id);clientHash=spec.sha1;signal.throwIfAborted();job.total=spec.size;job.state='verifying';const file=path.join(directory,id+'.jar');
+    const clientReady=tail.then(async()=>{await ready;const signal=controller.signal;signal.throwIfAborted();const config={...settings};job.source=languageSpec?'official':config.source;if(!languageSpec)await releases();const spec=languageSpec??await descriptor(id);clientHash=spec.sha1;signal.throwIfAborted();job.total=spec.size;job.state='verifying';const file=path.join(directory,id+'.jar');
       if(mode!=='force'){let good=false;try{good=await verifyLocal(id,spec);}catch(error){if(error.code!=='ENOENT')throw error;}signal.throwIfAborted();if(good){job.done=spec.size;return file;}if(mode==='verify')throw localizedError('official.error.redownload');}
       const urls=languageSpec||config.source==='official'
         ?[spec.url]
@@ -358,25 +486,64 @@ function catalog(directory,fetcher) {
           :config.source==='auto'
             ?[`https://bmclapi2.bangbang93.com/version/${encodeURIComponent(id)}/client`,spec.url]
             :[config.custom.replaceAll('{version}',encodeURIComponent(id)).replaceAll('{sha1}',spec.sha1).replaceAll('{path}',new URL(spec.url).pathname.slice(1))];
-      job.state='downloading';
-      let response,lastErr;
       for(const url of urls){
+        job.state='downloading';job.done=0;
+        const temp=file+'.'+randomUUID()+'.part',hash=createHash('sha1');
         try{
           const res=await fetcher(url,{signal:AbortSignal.any([signal,AbortSignal.timeout(300000)])});
-          if(res.ok&&res.body){response=res;break;}
-          lastErr=localizedError('official.error.downloadHttp',{status:res.status});
-        }catch(error){lastErr=error;}
+          if(!res.ok||!res.body)throw localizedError('official.error.downloadHttp',{status:res.status});
+          const handle=await fs.open(temp,'wx');
+          try{
+            for await(const chunk of res.body){
+              signal.throwIfAborted();
+              job.done+=chunk.length;
+              if(job.done>spec.size)throw localizedError('official.error.downloadSize');
+              hash.update(chunk);
+              await handle.writeFile(chunk);
+            }
+          }finally{await handle.close();}
+          job.state='verifying';signal.throwIfAborted();
+          if(job.done!==spec.size||hash.digest('hex')!==spec.sha1)throw localizedError('official.error.checksumMismatch');
+          await fs.rename(temp,file);
+          local.set(id,{id,size:job.done,status:'verified'});
+          return file;
+        }catch(error){
+          if(signal.aborted||url===urls.at(-1))throw error;
+        }finally{await fs.rm(temp,{force:true});}
       }
-      if(!response)throw lastErr??localizedError('official.error.downloadHttp',{status:0});
-      const temp=file+'.'+randomUUID()+'.part',hash=createHash('sha1');const handle=await fs.open(temp,'wx');try{try{await handle.writeFile((async function*(){for await(const chunk of response.body){signal.throwIfAborted();job.done+=chunk.length;if(job.done>spec.size)throw localizedError('official.error.downloadSize');hash.update(chunk);yield chunk;}})());}finally{await handle.close();}job.state='verifying';signal.throwIfAborted();if(job.done!==spec.size||hash.digest('hex')!==spec.sha1)throw localizedError('official.error.checksumMismatch');await fs.rename(temp,file);local.set(id,{id,size:job.done,status:'verified'});return file;}finally{await fs.rm(temp,{force:true});}
-    }).then(async file=>{hashes.set(id,clientHash);if(!languageSpec)await prepareAssets(id,clientHash);controller.signal.throwIfAborted();job.state='complete';return file;}).catch(error=>{job.state=controller.signal.aborted?'cancelled':'failed';job.error=error.message;throw error;});tail=job.promise.catch(()=>{});return job;
+    }).then(file=>{
+      hashes.set(id,clientHash);
+      controller.signal.throwIfAborted();
+      return file;
+    });
+    job.clientReady=clientReady;
+    tail=clientReady.catch(()=>{});
+    job.promise=clientReady.then(async file=>{
+      if(job.prepareAssets){
+        await prepareAssets(id,clientHash);
+        controller.signal.throwIfAborted();
+        job.languageIssues=(await prepareLanguages(id,undefined,{retry:true})).issues;
+      }
+      controller.signal.throwIfAborted();job.state='complete';return file;
+    }).catch(error=>{job.state=controller.signal.aborted?'cancelled':'failed';job.error=error.message;throw error;});
+    job.promise.catch(()=>{});
+    return job;
   }
-  async function status(){await ready;return {settings,local:[...local.values()],jobs:[...jobs.values()].map(({promise,controller,...row})=>row)};}
+  async function status(){await ready;return {settings,local:[...local.values()],jobs:[...jobs.values()].map(({promise,clientReady,controller,prepareAssets,...row})=>row)};}
   async function manage(action,id){await ready;checkId(id);const job=jobs.get(id);if(action==='cancel'){if(job){job.controller.abort();if(job.state==='queued')job.state='cancelled';}return;}if(action==='delete'){if(job&&['queued','downloading','verifying'].includes(job.state))throw localizedError('official.error.activeDownload');hashes.delete(id);await extractions.get(id)?.promise.catch(()=>{});await fs.rm(path.join(directory,id+'.jar'),{force:true});await fs.rm(path.join(directory,'extracted',id),{recursive:true,force:true});extractions.delete(id);local.delete(id);jobs.delete(id);return;}if(!['normal','force','verify'].includes(action))throw localizedError('official.error.unknownAction');enqueue(id,action);}
   async function sourceFormat(ref){
     const downloaded=await downloadSource(ref);
     return readClient(downloaded.file,ref.gameVersion).format;
   }
-return {releases,versions,downloadedRefs,downloadSource,cachedArchive,sourceFormat,client:id=>enqueue(id).promise,status,manage,readClientAsset,extractedAssetPath,localClient,languageDescription,templateAssets,prepareTemplateAssets:id=>templateAssetIndex(id,true),async languageClient(id,spec){await enqueue(id,'normal',spec).promise;const result=await localClient(id);if(result?.sha1!==spec.sha1)throw localizedError('official.error.checksumMismatch');return result;},async save(config){await ready;const value=validateSource(config);await write('download-source.json',JSON.stringify(value));settings=value;}};
+  const api={languages,languageStatus,prepareLanguages,releases,versions,downloadedRefs,downloadSource,cachedArchive,sourceFormat,client:id=>enqueue(id).promise,status,manage,readClientAsset,extractedAssetPath,localClient,languageDescription,templateAssets,prepareTemplateAssets:id=>templateAssetIndex(id,true),
+    async languageClient(id,spec){
+      // The full job can itself be waiting for the English translation currently being refreshed.
+      await enqueue(id,'normal',spec).clientReady;
+      const result=await localClient(id);
+      if(result?.sha1!==spec.sha1)throw localizedError('official.error.checksumMismatch');
+      return result;
+    },
+    async save(config){await ready;const value=validateSource(config);await write('download-source.json',JSON.stringify(value));settings=value;}};
+  return api;
 }
 module.exports={catalog,profiles,convertible,packFields,readClient,resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease};

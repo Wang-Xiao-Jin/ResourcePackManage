@@ -13,7 +13,7 @@ const runtimeFiles=['chrome_100_percent.pak','chrome_200_percent.pak','d3dcompil
   'locales/zh-CN.pak','locales/en-US.pak'];
 const appFiles=['main.cjs','preload.cjs','changelog.cjs','project.cjs','official.cjs','client-assets.cjs','locales.cjs','locale-store.cjs','icons.cjs','themes.cjs','palettes.cjs','conversion.cjs','keybindings.cjs','locales/zh-CN.json','locales/en-US.json','ui/index.html',
   'texture-project.cjs','i18n-format.cjs','paths.cjs','mc-lang.cjs','version-rules.cjs','resource-sources.cjs','local-textures.cjs',
-  'source-catalog.cjs','bedrock-sources.cjs','project-notes.cjs','rule-plugins.cjs','java-bedrock-conversion.cjs','resource-graph.cjs'];
+  'source-catalog.cjs','bedrock-sources.cjs','project-notes.cjs','rule-plugins.cjs','java-bedrock-conversion.cjs','resource-graph.cjs','resource-names.cjs'];
 const appDirs=['icons','themes','palettes','tools','models','schemas','ui/build','ui/licenses'];
 const appAsset=/\.(cjs|js|json|bbmodel|svg|png|webp|woff2|txt)$/i;
 const dependencyAsset=/\.(js|json)$|(?:^|\/)LICENSE$/i;

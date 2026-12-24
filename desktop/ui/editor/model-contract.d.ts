@@ -410,7 +410,8 @@ type ModelTextureWrite = { pngBytesBase64: string; aseBytesBase64?: string; ase?
 
 type ModelTextureSampling = 'nearest' | 'bilinear';
 type CatalogSourceRef = {sourceId:string;edition:'java'|'bedrock';distribution?:string;gameVersion:string;channel:string;revision:string;digest?:string|null};
-type CatalogSourceRow = {ref:CatalogSourceRef;key?:string;label?:string;cached:boolean;downloadable:boolean;reason?:string|null;root?:string;roots?:string[]};
+type LanguageIssue = {lang:string;message:string};
+type CatalogSourceRow = {ref:CatalogSourceRef;key?:string;label?:string;cached:boolean;downloadable:boolean;reason?:string|null;root?:string;roots?:string[];languageIssues?:LanguageIssue[]};
 
 interface ModelArchiveSourceRef {
   edition: CreatorEdition;
@@ -426,6 +427,8 @@ interface ModelArchiveTemplate {
   key: string;
   kind: 'entity' | 'block' | 'item' | 'skin';
   label: string;
+  zhHans?: string;
+  translationKey?: string;
   familyId?: string;
   variantId?: string;
   presetId?: string;

@@ -1666,6 +1666,7 @@ namespace EditorCore {
       };
       let current = row;
       if (edition === 'bedrock' && (row.cached || row.reason === 'select-root' || root !== undefined) && row.cacheState !== 'invalid') {
+        if (newDialog.open && edition === gallerySource) renderTemplateSources();
         const result = await window.studio['source:archive']({ ref: row.ref, root });
         if (!result.ok) {
           rememberSource(edition, { ...row, cached: false, cacheState: 'invalid', reason: 'invalid-cache', root: null, roots: [] });
@@ -1687,13 +1688,13 @@ namespace EditorCore {
         const javaBlock = edition === 'java' && item.kind === 'block' ? javaArchiveBlock(item.key) : undefined;
         const familyId = item.familyId ?? javaItem?.familyId ?? javaBlock?.familyId ?? item.key;
         const known = presetsCache.find(family => family.familyId === familyId);
-        const itemZh = (item as { zhHans?: string }).zhHans;
+        const itemZh = item.zhHans;
         const family = families.get(familyId) ?? { familyId, category: known?.category ?? item.kind, libraryKind: known?.libraryKind ?? item.kind,
           nameKey: known?.nameKey ?? '', names: known?.names ?? { en: item.label, ...(itemZh ? { zhHans: itemZh } : {}) }, badge: null, editions: {} };
         const id = `${sourceIdentity(current.ref)}:${current.ref.digest ?? ''}:${current.root ?? ''}:${item.key}:${item.variantId ?? ''}`;
         const base = known?.editions[modelEdition]?.find(version => version.variantId === item.variantId);
         const version: CreatorTemplateVersion = { id, presetId: item.presetId ?? item.key, variantId: id, label: current.ref.gameVersion,
-          aliases: [item.key, item.label, ...(itemZh ? [itemZh] : []), item.geometryId ?? ''], sourceRef: current.ref, texSize: base?.texSize ?? [16, 16],
+          aliases: [item.key, item.label, item.translationKey ?? '', itemZh ?? '', item.geometryId ?? ''], sourceRef: current.ref, texSize: base?.texSize ?? [16, 16],
           hasOuterLayer: base?.hasOuterLayer ?? false, noteKey: base?.noteKey ?? '', originalVariants: [],
           archive: { ref: current.ref, archiveRoot: current.root ?? undefined, key: item.key,
             presetId: item.presetId, variantId: item.variantId, archiveVariant: item.archiveVariant } };
@@ -1789,7 +1790,8 @@ namespace EditorCore {
         catalog = result.value;
         const unique = new Map(catalog.map(item => {
           const family = presetsCache.find(candidate => candidate.familyId === item.familyId);
-          return [familyKey(item), family ? templateFamilyName(family) : item.familyId ?? item.label] as const;
+          const translated = document.documentElement.lang.startsWith('zh') ? item.zhHans : undefined;
+          return [familyKey(item), family ? templateFamilyName(family) : translated ?? item.familyId ?? item.label] as const;
         }));
         families.replaceChildren(...[...unique].map(([key, label]) => new Option(label, key)));
         textures.replaceChildren(new Option(label('autoTexture'), ''), ...archive.keys.filter(key => /\.png$/i.test(key))
@@ -2280,13 +2282,13 @@ namespace EditorCore {
       }));
     }
 
-    function selectTemplate(family: CreatorTemplateFamily, edition: CreatorEdition, version: CreatorTemplateVersion): void {
+    function selectTemplate(family: CreatorTemplateFamily, edition: CreatorEdition, version: CreatorTemplateVersion, remember = true): void {
       if (!visibleTemplateVersions.has(version.id)) return;
       const fit = templateVersion?.presetId !== version.presetId || !templateViewport;
       templateFamily = family;
       templateEdition = edition;
       templateVersion = version;
-      gallerySelection.set(gallerySource, { familyId: family.familyId, variantId: version.variantId });
+      if (remember) gallerySelection.set(gallerySource, { familyId: family.familyId, variantId: version.variantId });
       if (!version.originalVariants.some(variant => variant.id === textureVariant)) textureVariant = version.originalVariants[0]?.id ?? '';
       for (const card of Array.from(presetGrid.querySelectorAll<HTMLButtonElement>('[data-family]'))) {
         const selected = card.dataset.family === family.familyId && card.dataset.edition === edition;
@@ -2318,7 +2320,7 @@ namespace EditorCore {
       visibleThumbnails.clear();
       visibleTemplateVersions.clear();
       presetGrid.replaceChildren();
-      const query = presetSearch.value.trim().toLowerCase();
+      const terms = presetSearch.value.normalize('NFKC').trim().toLowerCase().split(/\s+/);
       const activeEditions = [galleryEdition];
       const merged = new Map(presetsCache.map(family => [family.familyId, family]));
       for (const family of archiveFamilies.get(gallerySource) ?? []) {
@@ -2371,8 +2373,6 @@ namespace EditorCore {
         if (galleryKind && galleryKind !== kind) return [];
         const name = templateFamilyName(family);
         const category = tr(`creator.preset.cat.${family.category}`, family.category);
-        const aliases = Object.values(family.editions).flat().flatMap(version => version.aliases).join(' ');
-        if (!`${name} ${family.familyId} ${category} ${aliases}`.toLowerCase().includes(query)) return [];
         const matching: CreatorTemplateFamily['editions'] = {};
         for (const edition of activeEditions) {
           const versions = family.editions[edition]?.filter(entry => matchesVersion(edition, entry));
@@ -2381,6 +2381,9 @@ namespace EditorCore {
         const edition = activeEditions.find(edition => matching[edition]?.length);
         if (!edition) return [];
         const versions = matching[edition]!;
+        const aliases = versions.flatMap(version => version.aliases).join(' ');
+        const text = `${name} ${family.familyId} ${category} ${aliases}`.normalize('NFKC').toLowerCase();
+        if (!terms.every(term => text.includes(term))) return [];
         for (const version of versions) visibleTemplateVersions.add(version.id);
         return [{ family, edition, versions, version: versions[0], name, kind, count: versions.length }];
       });
@@ -2419,8 +2422,8 @@ namespace EditorCore {
       const match = choices.find(choice => choice.family.familyId === remembered?.familyId);
       const version = match?.versions.find(entry => entry.variantId === remembered?.variantId);
       const first = choices[0];
-      if (newDialog.open && match && version) selectTemplate(match.family, match.edition, version);
-      else if (newDialog.open && first) selectTemplate(first.family, first.edition, first.version);
+      if (newDialog.open && match) selectTemplate(match.family, match.edition, version ?? match.version, false);
+      else if (newDialog.open && first && !remembered) selectTemplate(first.family, first.edition, first.version, false);
       else {
         templateFamily = undefined;
         templateVersion = undefined;

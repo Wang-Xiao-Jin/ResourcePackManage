@@ -817,6 +817,7 @@ test('archive templates use rounded pixel UV dimensions and reopen with stable l
   const ref = { edition: 'java', sourceId: 'example.jar', gameVersion: '1.21.1', channel: 'local', distribution: 'local',
     revision: 'archive-revision', digest: null };
   const inputs = new Map([
+    ['assets/demo/lang/zh_cn.json', Buffer.from('{"block.demo.test":"测试方块","item.demo.test":"测试物品"}')],
     [key, Buffer.from(JSON.stringify({ variants: { 'lit=true': { model: 'demo:block/test' } } }))],
     [model, Buffer.from(JSON.stringify({ textures: { base: 'demo:block/test' },
       elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces: { north: { texture: '#base', uv: [0, 0, 8, 8] } } }] }))],
@@ -827,7 +828,9 @@ test('archive templates use rounded pixel UV dimensions and reopen with stable l
     readArchiveSource: async selection => ({ keys: [...inputs.keys()], read: async key => inputs.get(key), ref: selection, name: 'example' }) });
   const templates = unwrap(await service('listArchiveTemplates', { ref }));
   for (const [resourceKey, kind] of [[key, 'block'], [model, 'block'], [item, 'item']]) {
-    assert.ok(templates.some(template => template.key === resourceKey && template.kind === kind));
+    const template = templates.find(template => template.key === resourceKey && template.kind === kind);
+    assert.equal(template.zhHans, kind === 'block' ? '测试方块' : '测试物品');
+    assert.equal(template.translationKey, `${kind}.demo.test`);
   }
   const itemPreview = unwrap(await service('previewArchiveTemplate', { ref, key: item, scale: 2 }));
   assert.ok(itemPreview.ir.cubes.length);
@@ -1059,6 +1062,7 @@ test('Bedrock archive indexes block and item atlas templates and previews the ch
   const root = await temporary(t);
   const image = encodePng(4, 8, Buffer.alloc(4 * 8 * 4, 255));
   const inputs = new Map([
+    ['texts/zh_CN.lang', Buffer.from('tile.panel.name=面板\nitem.badge.name=徽章\n')],
     ['blocks.json', Buffer.from('{ // Blocks\n "panel": { "textures": "panel" }, }')],
     ['textures/terrain_texture.json', Buffer.from('/* Terrain */ {"texture_data":{"panel":{"textures":"textures/blocks/panel"}}}')],
     ['textures/item_texture.json', Buffer.from('{ // Items\n "ignored":"https://example.test/*literal*/","texture_data":{"badge":{"textures":"textures/items/badge"}}}')],
@@ -1076,6 +1080,7 @@ test('Bedrock archive indexes block and item atlas templates and previews the ch
   for (const [kind, alias] of [['block', 'panel'], ['item', 'badge']]) {
     const row = templates.find(template => template.kind === kind && template.archiveVariant === alias);
     assert.ok(row);
+    assert.equal(row.zhHans, alias === 'panel' ? '面板' : '徽章');
     const preview = unwrap(await service('previewArchiveTemplate', { ref, key: row.key, archiveVariant: alias, scale: 2 }));
     assert.ok(preview.ir.cubes.length);
     assert.ok(preview.slotSurfaces.length);

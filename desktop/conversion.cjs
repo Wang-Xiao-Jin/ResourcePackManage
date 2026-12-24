@@ -6,14 +6,7 @@ const {resources,resolveDir}=require('./project.cjs');
 const {convertible,packFields}=require('./official.cjs');
 const {resolveVersionFormat,normalizeFormatTuple,compareFormat,versionFeatures,parseLangFile,serializeLangFile,overlayDirectory}=require('./version-rules.cjs');
 const sources={flatten:'https://minecraft.wiki/w/Java_Edition_1.13/Resource_pack_changes',items:'https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-4',metadata:'https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9'};
-const woods=['oak','spruce','birch','jungle','acacia','dark_oak'];
-const colors=['white','orange','magenta','light_blue','yellow','lime','pink','gray','silver','cyan','purple','blue','brown','green','red','black'];
-const blockNames=Object.fromEntries([
-  ...woods.flatMap(wood=>[[`planks_${wood}`,`${wood}_planks`],[`log_${wood}`,`${wood}_log`],[`log_${wood}_top`,`${wood}_log_top`],[`leaves_${wood}`,`${wood}_leaves`],[`sapling_${wood}`,`${wood}_sapling`]]),
-  ...colors.map(color=>[`wool_colored_${color}`,`${color==='silver'?'light_gray':color}_wool`]),
-  ['stonebrick','stone_bricks'],['grass_top','grass_block_top'],['grass_side','grass_block_side'],['brick','bricks'],['web','cobweb']
-]);
-const itemNames={apple_golden:'golden_apple',fish_cod_raw:'cod',fish_cod_cooked:'cooked_cod',fish_salmon_raw:'salmon',fish_salmon_cooked:'cooked_salmon',porkchop_raw:'porkchop',porkchop_cooked:'cooked_porkchop',beef_raw:'beef',beef_cooked:'cooked_beef',chicken_raw:'chicken',chicken_cooked:'cooked_chicken'};
+const {block:blockNames,item:itemNames}=require('./version-rules.cjs').legacyTextureNames;
 function candidate(key,source,target){
   let name=key;const old=!versionFeatures(source).flattenedTextures,back=!versionFeatures(target).flattenedTextures;
   if(old!==back){const match=name.match(/^assets\/minecraft\/textures\/(blocks?|items?)\/([^/]+)\.png$/);if(match){const block=match[1].startsWith('block');const names=block?blockNames:itemNames;const map=old?names:Object.fromEntries(Object.entries(names).map(([before,after])=>[after,before]));const base=Object.hasOwn(map,match[2])?map[match[2]]:match[2];name=`assets/minecraft/textures/${block?'block':'item'}${back?'s':''}/${base}.png`;}}

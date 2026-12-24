@@ -34,7 +34,7 @@ if(!silentTest){
 let _core;
 const core=new Proxy({},{get:(_,prop)=>(_core||(_core=require('./project.cjs')))[prop]});
 const {catalog,convertible,readClient,resolveCreationVersion,sourceReferenceVersion,compatibleVersion,resourcePackRelease}=require('./official.cjs');
-const official=catalog(cachePath(app.getPath('userData')),(...args)=>require('electron').net.fetch(...args));
+const official=catalog(cachePath(app.getPath('userData')),(...args)=>require('electron').net.fetch(...args),languageChanged);
 const {bedrockCatalog,neteaseDiff,effectiveNetease}=require('./bedrock-sources.cjs');
 const {sameSource,atomicWrite}=require('./source-catalog.cjs');
 const bedrock=bedrockCatalog(sourceCachePath(app.getPath('userData'),'bedrock'),(...args)=>require('electron').net.fetch(...args));
@@ -43,8 +43,7 @@ const sourceSummary=({ref,path,reason,root,roots,keys,coverage,locate})=>({ref,p
   origins:locate?Object.fromEntries(keys.map(key=>[key,locate(key)])):undefined});
 const {archiveSource,directorySource,readDirectoryTemplate,resolveTemplateReaders,mixTemplateSources,externalSources,assertExternalDirectory,resourceKind,previewBytes,templateKey,textLimit,mediaLimit,importLimit,modelResourceLimit}=require('./resource-sources.cjs');
 const resourceDirectories=externalSources(path.join(app.getPath('userData'),'external-resource-directories.json'));
-let mcLang;
-function getMcLang(){return mcLang??=require('./mc-lang.cjs').createMcLang(path.join(cachePath(app.getPath('userData')),'mc-lang'),official,(...args)=>require('electron').net.fetch(...args));}
+const getMcLang=official.languages;
 const userLocalesDir=path.join(app.getPath('userData'),'locales');
 const localeState=createLocaleState(app.getPath('userData'),defaultLocale);
 const localeStore=require('./locale-store.cjs').createLocaleStore(app.getPath('userData'),{allowLoopback:process.env.WORKBENCH_ALLOW_LOOPBACK_LOCALE_HTTP==='1'});
@@ -52,6 +51,12 @@ const userIconsDir=path.join(app.getPath('userData'),'icons');
 const userThemesDir=path.join(app.getPath('userData'),'themes');
 const userPalettesDir=path.join(app.getPath('userData'),'palettes');
 const workbenches=new Set(),projectOwners=new Map();
+function languageChanged(version,lang){
+  if(lang!=='zh_cn'&&lang!=='en_us')return;
+  for(const win of workbenches){
+    if(!win.webContents.isDestroyed())win.webContents.send('mcLang:changed',{version,lang});
+  }
+}
 let activeWindow,tray=null;
 let projectWrites=Promise.resolve(),neteaseWrites=Promise.resolve();
 let localeSnapshot;
@@ -253,6 +258,8 @@ async function enter(root){
     if(window.isDestroyed())return null;
     if(projectKey!==key)releaseProject();
     projectKey=key;project=root;projectVersion=view.version;
+    const variant=view.variantRefs?.find(item=>item.variantId===view.version);
+    if(variant?.edition==='java'&&variant.targetGameVersion!==compatibleVersion)void official.prepareLanguages(variant.targetGameVersion);
     return view;
   }finally{
     if(projectKey!==key&&projectOwners.get(key)===window)projectOwners.delete(key);
@@ -362,11 +369,12 @@ async function readTemplateSources(root,version,ids,settings,tab){
   const result=await resolveTemplateReaders(ids,async id=>{
     const ref=(id==='official'?tab:selectedTab(id))?.officialRef;
     if(ref){
-      const source=await cachedOfficialArchive(ref);
+      const source=await cachedOfficialArchive(ref,undefined,true);
       return source&&!source.reason?{...source,notesRevision:JSON.stringify([source.ref,source.root])}:null;
     }
     if(id==='official'){
-      const gameVersion=await templateGameVersion(root,version);
+      if(settings.variantRef?.edition==='bedrock')return bedrockTemplate(settings.variantRef);
+      const gameVersion=settings.variantRef?.targetGameVersion??await templateGameVersion(root,version);
       const source=await official.templateAssets(gameVersion);
       return source&&{...source,notesRevision:`official:${gameVersion}`};
     }
@@ -405,8 +413,28 @@ async function templateImage(root,version,key){
 async function readBedrockVariantSource(ref){
   const reader=ref.sourceId==='netease-configured'?await neteaseReader(ref):
     ref.distribution==='local'?await archiveSource(ref.sourceId,{edition:ref.edition,gameVersion:ref.gameVersion,root:ref.selectedRoot}):
-      await bedrock.cached(ref,ref.selectedRoot);
+      await bedrock.cached(ref,ref.selectedRoot,true);
   return reader&&!reader.reason&&sameSource(ref,reader.ref)?{...reader,root:reader.root??''}:null;
+}
+async function bedrockTemplate(variant,diagnostics){
+  const resolved=await resolveTemplateReaders(variant.sources.map((_,index)=>index),index=>
+    readBedrockVariantSource(variant.sources[index]),index=>variant.sources[index].sourceId);
+  diagnostics?.push(...resolved.issues);
+  if(!resolved.ready.length)return null;
+  const readers=resolved.ready.map(({source})=>({
+    id:`bedrock:${JSON.stringify([source.ref.sourceId,source.root,source.ref.revision])}`,source
+  }));
+  const primary=readers[0].source;
+  return {...mixTemplateSources(readers),ref:primary.ref,root:primary.root,notesRevision:JSON.stringify(readers.map(item=>item.id))};
+}
+async function languageProject(root,manifest){
+  const version=manifest.version,ref=manifest.variants?.[version]?.ref;
+  const context={root,version,gameVersion:ref?.targetGameVersion??version,edition:ref?.edition};
+  if(ref?.edition==='bedrock'){
+    context.issues=[];
+    context.reader=await bedrockTemplate(ref,context.issues);
+  }
+  return context;
 }
 function modelResourceSource(source){
   if(source.startsWith('bedrock:'))return {kind:'bedrock',id:source};
@@ -668,12 +696,28 @@ function rulePluginNotify(ok){
   if(window&&!window.isDestroyed())window.webContents.send('stage4:rules:changed',update);
   return update;
 }
+async function graphLanguages(version,diagnostics){
+  if(!version||version==='unknown'||version===compatibleVersion)return;
+  const languages={};
+  try{
+    const {pending,issues}=official.languageStatus(version);
+    for(const lang of ['zh_cn','en_us']){
+      const snapshot=await getMcLang().readTemplate(version,lang);
+      if(snapshot)languages[lang]=snapshot;
+      const issue=issues.find(item=>item.lang===lang);
+      if(issue)diagnostics.push({file:version+' · '+lang,message:snapshot?t('mcLang.offline'):issue.message});
+      if(!snapshot&&pending&&lang==='zh_cn')diagnostics.push({file:version,message:t('mcLang.preparing')});
+    }
+  }catch(error){diagnostics.push({file:version,message:error.message});}
+  return languages;
+}
 async function queryResourceGraph(ctx,request,method){
   if(ctx?.browseId){
     const source=standaloneSources.get(ctx.browseId);
     if(!source)throw localizedError('resource.error.sourcePath');
-    const {reader}=source,variantId=ctx.browseId;
-    const graph=await resourceGraphs.get(variantId,{variantId,project:{keys:[]},template:reader,
+    const {reader}=source,variantId=ctx.browseId,diagnostics=[];
+    const languages=reader.ref?.edition==='java'?await graphLanguages(reader.ref.gameVersion,diagnostics):undefined;
+    const graph=await resourceGraphs.get(variantId,{variantId,project:{keys:[]},template:reader,languages,diagnostics,
       variant:{edition:reader.ref?.edition??'java',targetGameVersion:reader.ref?.gameVersion??''},
       families:require('./models/entity-presets.cjs').listEntityTemplateCatalog(),
       staticOnly:method==='search'&&request?.mode==='default',snapshot:rulePluginHost().snapshot()});
@@ -685,21 +729,14 @@ async function queryResourceGraph(ctx,request,method){
     const selected={...manifest,version:variantId};
     const view=await core.inspect(root,selected);
     const variant=view.variantRefs.find(item=>item.variantId===variantId);
+    let sourceVariant=variant;
     const diagnostics=[];
     const template=await (async()=>{
       const settings=ctx.templateTabId||variantId!==ctx.version?
         await core.readResourceTabConfig(root,variantId,true):null;
       const requestedTab=variantId===ctx.version&&ctx.templateTabId&&
         (settings.tabs??settings.defaults).find(item=>item.kind==='template'&&item.id===ctx.templateTabId);
-      if(variant.edition==='bedrock'&&!requestedTab?.officialRef){
-        const resolved=await resolveTemplateReaders(variant.sources.map((_,index)=>index),async index=>{
-          return readBedrockVariantSource(variant.sources[index]);
-        },index=>variant.sources[index].sourceId);
-        diagnostics.push(...resolved.issues);
-        return mixTemplateSources(resolved.ready.map(({source})=>({
-          id:`bedrock:${JSON.stringify([source.ref.sourceId,source.root,source.ref.revision])}`,source
-        })));
-      }
+      if(variant.edition==='bedrock'&&!requestedTab)return bedrockTemplate(variant,diagnostics);
       if(settings){
         const tab=requestedTab||missingTemplateTab(settings);
         const result=await readTemplateSources(root,variantId,tab.sourceIds,settings,tab);
@@ -709,7 +746,18 @@ async function queryResourceGraph(ctx,request,method){
       return templateSource(root,variantId);
     })().catch(error=>{diagnostics.push({message:error.message});return null;});
     const host=rulePluginHost();
-    const graph=await resourceGraphs.get(root,{variantId,variant,sourceIds:ctx.templateTabId?[ctx.templateTabId]:undefined,project:await core.resources(root,selected,true),
+    const layers=template?.languageLayers??(template?[template]:[]);
+    const refs=layers.map(layer=>layer.languageRef??layer.ref).filter(ref=>ref?.gameVersion&&ref.gameVersion!=='unknown');
+    const primary=refs.find(ref=>ref.distribution!=='local')??refs[0];
+    if(ctx.templateTabId&&primary)sourceVariant={...variant,edition:primary.edition,targetGameVersion:primary.gameVersion};
+    const languages=sourceVariant.edition==='java'?await graphLanguages(sourceVariant.targetGameVersion,diagnostics):undefined;
+    const sourceLanguages=new Map();
+    for(const {edition,gameVersion} of refs){
+      if(edition!=='java'||sourceLanguages.has(gameVersion))continue;
+      if(sourceVariant.edition==='java'&&sourceVariant.targetGameVersion===gameVersion)continue;
+      sourceLanguages.set(gameVersion,await graphLanguages(gameVersion,diagnostics));
+    }
+    const graph=await resourceGraphs.get(root,{variantId,variant:sourceVariant,languages,sourceLanguages,sourceIds:ctx.templateTabId?[ctx.templateTabId]:undefined,project:await core.resources(root,selected,true),
       entries:view.entries,template,drawn:await core.listDrawnTextures(root,variantId),
       notes:await core.readProjectNotes(root),projectId:view.projectId??root,
       creator:manifest.schema===2?(await core.readCreator(root,variantId)).models:[],
@@ -979,7 +1027,8 @@ const actions={
     if(!reader||!reader.keys.length&&reader.reason!=='select-root')throw localizedError('resource.error.templateEmpty');
     const id=require('node:crypto').randomUUID();
     standaloneSources.set(id,{reader,keys:new Set(reader.keys)});
-    return {id,name:reader.ref?.distribution==='local'?reader.name:reader.ref?.gameVersion||reader.name,keys:reader.keys,roots:reader.roots,root:reader.root};
+    if(reader.ref?.sourceId==='mojang-java')void official.prepareLanguages(reader.ref.gameVersion,reader);
+    return {id,name:reader.ref?.distribution==='local'?reader.name:reader.ref?.gameVersion||reader.name,keys:reader.keys,roots:reader.roots,root:reader.root,gameVersion:reader.ref?.gameVersion};
   },
   async 'source:browsePreview'(id,key,model=false){
     const source=standaloneSources.get(id);
@@ -1513,6 +1562,7 @@ const actions={
     const settings=await resourceTabSettings(root,ctx.version);
     const configured=(settings.tabs??settings.defaults).find(item=>item.kind==='template'&&item.id===tab.id);
     const {ready,issues,status,sources,source}=await readTemplateSources(root,ctx.version,tab.sourceIds,settings,configured);
+    for(const {source:reader} of ready)if(reader.ref?.sourceId==='mojang-java')void official.prepareLanguages(reader.ref.gameVersion,reader);
     return {...await core.templateIndex(root,ctx.version,source,tab.mode,true),available:ready.length>0,issues,status,sources};
   }),
   'resource:templateSettings':(ctx,validate=true,officialRef)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
@@ -1720,10 +1770,10 @@ const actions={
   'mcLang:status':(version,lang)=>getMcLang().status(version,lang),
   'mcLang:update':(version,lang,confirm)=>getMcLang().update(version,lang,confirm===true),
   'mcLang:readTemplate':(version,lang)=>getMcLang().readTemplate(version,lang),
-  'mcLang:open':(ctx,namespace,lang)=>withTextureIdentity(ctx?.root,ctx?.version,root=>getMcLang().open({root,version:ctx.version},namespace,lang)),
-  'mcLang:saveOverrides':(ctx,namespace,lang,changes,templateRev,resourceRev,sharedRev,options)=>withTextureIdentity(ctx?.root,ctx?.version,root=>getMcLang().saveOverrides({root,version:ctx.version},namespace,lang,changes,templateRev,resourceRev,sharedRev,options)),
-  'mcLang:exportFull':(ctx,namespace,lang,options)=>withTextureIdentity(ctx?.root,ctx?.version,async root=>{
-    const context={root,version:ctx.version};
+  'mcLang:open':(ctx,namespace,lang)=>withTextureIdentity(ctx?.root,ctx?.version,async(root,manifest)=>getMcLang().open(await languageProject(root,manifest),namespace,lang)),
+  'mcLang:saveOverrides':(ctx,namespace,lang,changes,templateRev,resourceRev,sharedRev,options)=>withTextureIdentity(ctx?.root,ctx?.version,async(root,manifest)=>getMcLang().saveOverrides(await languageProject(root,manifest),namespace,lang,changes,templateRev,resourceRev,sharedRev,options)),
+  'mcLang:exportFull':(ctx,namespace,lang,options)=>withTextureIdentity(ctx?.root,ctx?.version,async(root,manifest)=>{
+    const context=await languageProject(root,manifest);
     const {data,format:extension}=await getMcLang().exportFullFile(context,namespace,lang,options);
     const result=await dialog.showSaveDialog(window,{title:t('mcLang.export'),defaultPath:lang+'.'+extension});if(result.canceled||!result.filePath)return false;
     await fs.writeFile(result.filePath,data,{flag:'wx'});return true;
@@ -1819,6 +1869,11 @@ function getModelService(){
   return modelService??=require('./models/index.cjs').createModelService({
     userData:app.getPath('userData'),
     applyProjectNotesChange,
+    readArchiveLanguages:async reader=>{
+      if(reader.ref.edition!=='java')return;
+      if(reader.ref.sourceId==='mojang-java')await official.prepareLanguages(reader.ref.gameVersion,reader);
+      return graphLanguages(reader.ref.gameVersion,[]);
+    },
     readArchiveSource:async(ref,root)=>{
       if(['netease-configured','Mojang/bedrock-samples','mojang-java'].includes(ref?.sourceId))return cachedOfficialArchive(ref,root);
       if(ref?.sourceId==='cem-template-loader'&&ref.edition==='java'&&ref.distribution==='cem')return getCemProvider().reader(ref);

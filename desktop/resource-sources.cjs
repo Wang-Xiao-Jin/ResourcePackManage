@@ -158,6 +158,8 @@ async function archiveSource(file,options={}){
   const roots=[...groups.keys()].sort();
   const root=options.root??(roots.includes('')?'':roots.length===1?roots[0]:null);
   const selected=groups.get(root)??new Map(),keys=[...selected.keys()];
+  const legacyLang=options.ref?.sourceId==='mojang-java'?
+    [...cached.entries.keys()].filter(key=>/^lang\/(?:en_us|zh_cn)\.lang$/i.test(key)):[];
   const ref=sourceRef({sourceId:actual,edition,distribution:'local',channel:'local',
     gameVersion:options.gameVersion&&options.gameVersion!=='unknown'?options.gameVersion:cached.gameVersion,
     revision:cached.digest,digest:cached.digest,...options.ref});
@@ -168,10 +170,10 @@ async function archiveSource(file,options={}){
     }
     (cached.verifiedEditions??=new Set()).add(edition);
   }
-  return {name:cached.name,keys,ref,root,roots,path:actual,
+  return {name:cached.name,keys,ref,root,roots,path:actual,...(legacyLang.length?{languageKeys:[...legacyLang,...keys.filter(key=>key.includes('/lang/'))]}:{}),
     reason:!roots.length?'no-resources':!groups.has(root)?'select-root':null,coverage:coverage(ref,keys),
     locate:key=>selected.has(key)?{ref,path:selected.get(key)}:null,
-    async read(key,limit=importLimit){return archiveBytes(cached.entries.get(selected.get(key)),limit);}};
+    async read(key,limit=importLimit){return archiveBytes(cached.entries.get(legacyLang.includes(key)?key:selected.get(key)),limit);}};
 }
 async function directorySource(directory){
   const root=await cleanSourcePath(directory,true),assets=path.join(root,'assets');
@@ -231,7 +233,12 @@ function mixTemplateSources(sources){
         revision:source.notesRevision??source.ref?.revision,contentRevision:source.contentRevision?.(key)});
     }
   }
-  return {keys:[...hits.keys()],sourceIds:Object.fromEntries([...chains].map(([key,chain])=>[key,chain[0].id])),locate:key=>chains.get(key)?.[0]??null,
+  return {keys:[...hits.keys()],languageLayers:sources.flatMap(({source})=>source.languageLayers??[source]),
+    languageSource(key){
+      const layer=hits.get(key);
+      return layer?.languageSource?.(key)??layer;
+    },
+    sourceIds:Object.fromEntries([...chains].map(([key,chain])=>[key,chain[0].id])),locate:key=>chains.get(key)?.[0]??null,
     coverageChain:key=>chains.get(key)??[],read(key,limit){
     return hits.get(key)?.read(key,limit)??null;
   },async readWithSidecar(key,limit){
