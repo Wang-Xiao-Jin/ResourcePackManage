@@ -1998,13 +1998,17 @@ function addResourceTab(kind:'pack'|'template',mode:TemplateMode,beside?:string)
   return added;
 }
 function openResourceTabMenu(target:WorkbenchDock.Tab){
-  const view=current;if(!view)return;
+  if(!current&&target.kind==='browse')syncBrowseSource(target);
   const anchor=Array.from(resourceDockHost.querySelectorAll<HTMLButtonElement>('[data-dock-add]')).find(button=>button.dataset.dockAdd===target.id);
   const menu=element('texture-menu');textureMenuTarget=undefined;
-  appendBrowserActions(menu,[
+  appendBrowserActions(menu,current?[
     ['resource.browserPack',()=>addResourceTab('pack','missing',target.id)],
     ['resource.browserTemplate',()=>addResourceTab('template','missing',target.id)],
     ['resource.browserTemplateFull',()=>addResourceTab('template','full',target.id)]
+  ]:[
+    ['resource.templateOfficialVersion',()=>element('browse-version').click()],
+    ['resource.templateDirectory',()=>element('browse-directory').click()],
+    ['resource.templateArchive',()=>element('browse-archive').click()]
   ],true);
   menu.hidden=false;
   const bounds=anchor?.getBoundingClientRect();
@@ -3066,39 +3070,101 @@ element('template-settings-save').onclick=async()=>{
   finally{templateSettingsSubmitting=false;unlock();if(active())renderTemplateSettings();}
 };
 type BrowseSource={id:string;name:string;keys:string[];roots?:string[];root?:string|null};
-const browseHost=element('browse-host'),browseRoot=element<HTMLSelectElement>('browse-root');
-let standaloneBrowser:ReturnType<typeof ResourceBrowser.create>|undefined;
-function mountStandaloneBrowser(source?:BrowseSource){
-  standaloneBrowser?.dispose();
-  clearResourcePreview();resetInspector();
-  const state:ResourceBrowser.State={};
+const browseRoot=element<HTMLSelectElement>('browse-root');
+const browseSources=new Map<string,BrowseSource>();
+const browsePanels=new Map<string,ReturnType<typeof ResourceBrowser.create>>();
+let activeBrowseTab:WorkbenchDock.Tab|undefined;
+function releaseBrowseSource(id:string){
+  if(browseSources.delete(id))void request('source:releaseBrowse',id);
+}
+function syncBrowseSource(tab:WorkbenchDock.Tab){
+  activeBrowseTab=tab;
+  const source=browseSources.get(tab.state.sourceId);
+  text('browse-name',source?.name??'');
+  browseRoot.replaceChildren(...(source?.roots??[]).map(root=>new Option(root||'/',root)));
+  browseRoot.hidden=browseRoot.options.length<2;
+  if(source?.root===null){
+    const prompt=new Option(t('resource.templateAssetsRoot'),'',true,true);
+    prompt.disabled=true;browseRoot.add(prompt,0);
+  }else browseRoot.value=source?.root??'';
+}
+function activateBrowseTab(tab:WorkbenchDock.Tab){
+  if(tab.kind==='inspector'){
+    if(!activeBrowseTab){
+      const remaining=resourceDock?.tabs().find(item=>item.kind==='browse');
+      if(remaining)activateBrowseTab(remaining);
+    }
+    return;
+  }
+  syncBrowseSource(tab);
+  const {selected:key,sourceId}=tab.state;
+  if(key&&resourceDock?.tabs().some(item=>item.kind==='inspector')){
+    void inspectBrowserSource(undefined,null,{key,kind:ResourceBrowser.kindFor(key)},{kind:'template',id:sourceId});
+  }else{clearResourcePreview();resetInspector();}
+}
+function createBrowsePanel(tab:WorkbenchDock.Tab){
+  if(tab.kind==='inspector')return createResourceBrowser(tab);
+  const source=browseSources.get(tab.state.sourceId);
+  const host=document.createElement('div');host.className='rb-host';host.dataset.resourceBrowser='template';
+  host.onpointerdown=()=>{if(activeBrowseTab!==tab)activateBrowseTab(tab);};
   const select=(entry:ResourceBrowser.Entry)=>{
-    if(source&&!current)void inspectBrowserSource(undefined,null,entry,{kind:'template',id:source.id});
+    if(!source||current)return;
+    showDockInspector(tab);
+    void inspectBrowserSource(undefined,null,entry,{kind:'template',id:source.id});
   };
-  standaloneBrowser=ResourceBrowser.create(browseHost,state,{
+  const browser=ResourceBrowser.create(host,tab.state,{
     label:t,icon:name=>window.i18n.icon(name),select,open:select,
-    navigate:()=>{clearResourcePreview();resetInspector();},
+    newTab:folder=>addResourceDirectoryTab(tab,folder),
+    navigate:()=>{delete tab.state.selected;clearResourcePreview();resetInspector();},
     thumbnail:async key=>source?(await request<ResourceSourcePreview>('source:browsePreview',source.id,key)).dataUrl??null:null
   });
-  standaloneBrowser.update({
+  browsePanels.set(tab.id,browser);
+  browser.update({
     entries:source?.keys.map(key=>({key,kind:ResourceBrowser.kindFor(key)}))??[],
     rootPath:source?.name??t('resource.browserTemplateFull'),
     emptyState:source?.keys.length?undefined:{message:t(source?'resource.templateAssetsRoot':'graph.chooseVersion'),
-      actionLabel:t('resource.templateArchive'),action:()=>element('browse-archive').click()}
+      actionLabel:t('resource.templateArchive'),action:()=>{syncBrowseSource(tab);element('browse-archive').click();}}
   });
+  return host;
+}
+function mountBrowseDock(){
+  const blank=()=>({id:crypto.randomUUID(),kind:'browse',state:{}});
+  const layout=(tabs:WorkbenchDock.Tab[]):WorkbenchDock.Node=>({axis:'x',ratio:.73,first:{tabs},second:{tabs:[{id:'inspector',kind:'inspector'}]}});
+  resourceDock=WorkbenchDock.mount(resourceDockHost,{
+    storageKey:'layout:standalone-resources',transient:true,
+    initial:()=>layout([blank()]),
+    resetInitial:()=>layout(resourceDock!.tabs().filter(tab=>tab.kind==='browse')),
+    valid:tab=>tab.kind==='browse'||tab.kind==='inspector',
+    title:tab=>{
+      if(tab.kind==='inspector')return t('resource.inspector');
+      const source=browseSources.get(tab.state.sourceId);
+      return [source?.name??t('resource.browserTemplateFull'),source?.root,tab.state.title].filter(Boolean).join(' · ');
+    },
+    content:createBrowsePanel,onActivate:activateBrowseTab,
+    add:openResourceTabMenu,
+    duplicate:tab=>({id:crypto.randomUUID(),kind:tab.kind,state:structuredClone(tab.state)}),
+    canDuplicate:tab=>tab.kind==='browse',
+    canClose:tab=>tab.kind==='inspector'||!!resourceDock?.tabs().some(item=>item.kind==='browse'&&item.id!==tab.id),
+    disposeTab:tab=>{
+      if(tab.kind==='inspector'){resourceInspector.hidden=true;element('manage-view').append(resourceInspector);return;}
+      browsePanels.get(tab.id)?.dispose();browsePanels.delete(tab.id);
+      const id=tab.state.sourceId;
+      if(id&&!resourceDock?.tabs().some(item=>item.state?.sourceId===id))releaseBrowseSource(id);
+      if(activeBrowseTab===tab)activeBrowseTab=undefined;
+    }
+  });
+  activateBrowseTab(resourceDock.tabs()[0]);
 }
 async function browseSource(kind:string,ref?:CatalogSourceRef){
-  const source=await request<BrowseSource|null>('source:browse',{kind,ref,root:kind==='root'?browseRoot.value:undefined});
-  if(!source||current)return;
-  text('browse-name',source.name);
-  browseRoot.replaceChildren(...(source.roots??[]).map(root=>new Option(root||'/',root)));
-  browseRoot.hidden=browseRoot.options.length<2;
-  if(source.root===null){
-    const prompt=new Option(t('resource.templateAssetsRoot'),'',true,true);
-    prompt.disabled=true;browseRoot.add(prompt,0);
-  }
-  else browseRoot.value=source.root??'';
-  mountStandaloneBrowser(source);
+  const target=activeBrowseTab,dock=resourceDock;
+  if(!target||!dock||current)return;
+  const source=await request<BrowseSource|null>('source:browse',{kind,ref,sourceId:target.state.sourceId,root:kind==='root'?browseRoot.value:undefined});
+  if(!source)return;
+  browseSources.set(source.id,source);
+  if(current||resourceDock!==dock||!dock.tabs().includes(target)){releaseBrowseSource(source.id);return;}
+  const tab={id:crypto.randomUUID(),kind:'browse',state:{sourceId:source.id}};
+  const added=kind==='root'||!target.state.sourceId?dock.replaceTab(target.id,tab):dock.add(tab,target.id);
+  if(!added){releaseBrowseSource(source.id);throw new Error(t('resource.browserTabLimit'));}
 }
 bindRelease('browse-version',{catalog:true,ids:()=>Array.from(pickerSources.keys()),initialEdition:()=>'java',
   choose:id=>finishRelease(()=>void task(async()=>{
@@ -3111,12 +3177,10 @@ browseRoot.onchange=()=>void task(()=>browseSource('root'));
 function render(){
   element('browse-tools').hidden=!!current;
   element('manage-view').querySelector<HTMLElement>('.wb-menubar')!.hidden=!current;
-  browseHost.hidden=!!current;
   element('resource-project-notes').hidden=!current;
   if(!current){
-    element('manage-resource-mount').append(resourceInspector);
-    resourceInspector.hidden=false;
-    if(!standaloneBrowser)mountStandaloneBrowser();
+    if(!resourceDock)mountBrowseDock();
+    else if(activeBrowseTab)activateBrowseTab(activeBrowseTab);
     return;
   }
   ensureResourceDock(current);
@@ -3144,7 +3208,7 @@ function syncDrawingPage(){
   window.pixelEditor?.setPageActive(active);
   const mount=element(currentWorkspaceMode==='draw'?'draw-resource-mount':'manage-resource-mount');
   if(resourceDockHost.parentElement!==mount)mount.append(resourceDockHost);
-  resourceDockHost.hidden=!current;
+  resourceDockHost.hidden=!current&&currentWorkspaceMode!=='manage';
   element('wb-resources-panel').classList.toggle('no-project',!current);
   const projectHint=document.getElementById('wb-empty-project-hint');
   const localHint=document.getElementById('wb-empty-local-hint');
@@ -3187,11 +3251,9 @@ async function refreshHeaderPackSummary():Promise<void>{
   if(current===view){img.hidden=true;img.removeAttribute('src');fb.hidden=false;}
 }
 function showPack(data:PackView,reset=true,navigate=true){
-  if(standaloneBrowser){
-    standaloneBrowser.dispose();standaloneBrowser=undefined;
-    resourceInspector.hidden=true;element('manage-view').append(resourceInspector);
-    browseRoot.hidden=true;text('browse-name','');
-    element('resource-project-notes').hidden=false;
+  if(!current&&resourceDock){
+    const dock=resourceDock;resourceDock=null;
+    dock.destroy();
   }
   const previous=current,contextSwitched=previous?.root!==data.root||previous?.version!==data.version;
   if(reset||contextSwitched){clearResourcePreview();resetInspector();textureProjects.clear();}

@@ -6,7 +6,7 @@ namespace WorkbenchDock {
   type Layout=Group|Split;
   type Zone='left'|'right'|'top'|'bottom'|'center';
   type Config={
-    storageKey:string;initial:()=>Node;valid:(tab:Tab)=>boolean;title:(tab:Tab)=>string;
+    storageKey:string;transient?:boolean;initial:()=>Node;valid:(tab:Tab)=>boolean;title:(tab:Tab)=>string;
     content:(tab:Tab)=>HTMLElement;duplicate?:(tab:Tab)=>Tab|null;canDuplicate?:(tab:Tab)=>boolean;
     add?:(target:Tab)=>void;disposeTab?:(tab:Tab)=>void;onActivate?:(tab:Tab)=>void;canClose?:(tab:Tab)=>boolean;
     canAdd?:(tab:Tab)=>boolean;dirty?:(tab:Tab)=>boolean;
@@ -97,7 +97,7 @@ namespace WorkbenchDock {
     const initial=()=>decode(config.initial(),config.valid)??{tabs:[]};
     let layout:Layout=initial();
     try{
-      const stored=localStorage.getItem(config.storageKey);
+      const stored=!config.transient&&localStorage.getItem(config.storageKey);
       if(stored&&stored.length<=maxStorage){
         const parsed=JSON.parse(stored);
         layout=decode(config.restore?config.restore(parsed):parsed,config.valid)??layout;
@@ -130,7 +130,7 @@ namespace WorkbenchDock {
     const groupOf=(id:string)=>groups(layout).find(group=>group.tabs.some(tab=>tab.id===id));
 
     function save(){
-      try{
+      if(!config.transient)try{
         const encoded=JSON.stringify(config.persist?.(layout)??layout);
         if(encoded.length<=maxStorage)localStorage.setItem(config.storageKey,encoded);
       }catch{}

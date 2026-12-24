@@ -40,7 +40,7 @@ const {sameSource,atomicWrite}=require('./source-catalog.cjs');
 const bedrock=bedrockCatalog(sourceCachePath(app.getPath('userData'),'bedrock'),(...args)=>require('electron').net.fetch(...args));
 void official.status().then(({settings})=>bedrock.setSource({source:settings.bedrockSource,custom:settings.bedrockCustom})).catch(()=>{});
 const sourceFiles=new Set();
-let standaloneSource;
+const standaloneSources=new Map();
 const sourceSummary=({ref,path,reason,root,roots,keys,coverage,locate})=>({ref,path,reason,root,roots,keys,coverage,
   origins:locate?Object.fromEntries(keys.map(key=>[key,locate(key)])):undefined});
 const {archiveSource,directorySource,readDirectoryTemplate,resolveTemplateReaders,mixTemplateSources,externalSources,assertExternalDirectory,resourceKind,previewBytes,templateKey,textLimit,mediaLimit,importLimit,modelResourceLimit}=require('./resource-sources.cjs');
@@ -913,12 +913,13 @@ const actions={
     if(ref.distribution==='netease')throw localizedError('graph.configureNetease');
     return sourceSummary(await bedrock.download(ref,root));
   },
-  async 'source:browse'({kind,ref,root}){
+  'source:releaseBrowse'(id){standaloneSources.delete(id);},
+  async 'source:browse'({kind,ref,root,sourceId}){
     let reader;
     if(kind==='official')reader=await cachedOfficialArchive(ref,root);
     else if(kind==='root'){
-      if(!standaloneSource?.reader.roots?.includes(root))throw localizedError('resource.templateInvalidConfig');
-      const previous=standaloneSource.reader;
+      const previous=standaloneSources.get(sourceId)?.reader;
+      if(!previous?.roots?.includes(root))throw localizedError('resource.templateInvalidConfig');
       reader=previous.ref.distribution==='local'
         ?await archiveSource(previous.path,{root,edition:previous.ref.edition})
         :await cachedOfficialArchive(previous.ref,root);
@@ -931,12 +932,12 @@ const actions={
     }
     if(!reader||!reader.keys.length&&reader.reason!=='select-root')throw localizedError('resource.error.templateEmpty');
     const id=require('node:crypto').randomUUID();
-    standaloneSource={id,reader,keys:new Set(reader.keys)};
-    return {id,name:reader.name||reader.ref?.gameVersion,keys:reader.keys,roots:reader.roots,root:reader.root};
+    standaloneSources.set(id,{reader,keys:new Set(reader.keys)});
+    return {id,name:reader.ref?.distribution==='local'?reader.name:reader.ref?.gameVersion||reader.name,keys:reader.keys,roots:reader.roots,root:reader.root};
   },
   async 'source:browsePreview'(id,key,model=false){
-    const source=standaloneSource;
-    if(!source||source.id!==id||!source.keys.has(key))throw localizedError('resource.error.sourcePath');
+    const source=standaloneSources.get(id);
+    if(!source?.keys.has(key))throw localizedError('resource.error.sourcePath');
     if(model){
       const preview=require('./models/index.cjs').createModelService({
         userData:app.getPath('userData'),
@@ -1876,6 +1877,7 @@ app.whenReady().then(async()=>{
   window.webContents.on('will-navigate',event=>event.preventDefault());
   window.webContents.on('did-start-navigation',details=>{
     if(!details.isMainFrame||details.isSameDocument)return;
+    standaloneSources.clear();
     confirmationReady=false;
     cancelConfirmations(window);
     closeListenerReady=false;

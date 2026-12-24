@@ -1008,6 +1008,7 @@
   "resource.browserPack": "资源包内容",
   "resource.browserTemplate": "模板（未绘制）",
   "resource.browserTemplateFull": "模板（完整）",
+  "resource.browserTabLimit": "资源标签页已达上限，请关闭一个标签页后再打开。",
   "resource.copyAndEdit": "复制并修改",
   "resource.editExisting": "直接编辑项目已有文件",
   "resource.overwriteAndEdit": "用模板覆盖后再编辑",

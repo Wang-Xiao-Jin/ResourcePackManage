@@ -995,6 +995,7 @@
   "resource.browserPack": "Pack contents",
   "resource.browserTemplate": "Template (missing resources)",
   "resource.browserTemplateFull": "Template (all resources)",
+  "resource.browserTabLimit": "Resource tab limit reached. Close a tab before opening another.",
   "resource.copyAndEdit": "Copy and edit",
   "resource.editExisting": "Edit existing project file",
   "resource.overwriteAndEdit": "Replace with template",
