@@ -693,7 +693,7 @@ element('logs').onclick=()=>showPanel('logs');element('about').onclick=()=>showP
 const picker=element('release-picker'),search=field('release-search'),families=element('families'),versions=element('releases');let trigger=element<HTMLButtonElement>('version');document.body.append(picker);
 const releaseModes=element('release-modes'),releaseActions=element('release-actions');
 type VersionEdition='java'|'bedrock'|'netease';
-type ReleaseMenu={ids:()=>string[];choose:(id:string)=>void;label?:(id:string)=>string;badge?:(id:string)=>string;status?:boolean;project?:boolean;catalog?:boolean;editions?:VersionEdition[]|(()=>VersionEdition[]);initialEdition?:()=>VersionEdition;chooseFamily?:(family:string)=>void};
+type ReleaseMenu={ids:()=>string[];choose:(id:string)=>void;label?:(id:string)=>string;badge?:(id:string)=>string;status?:boolean;local?:Map<string,CatalogSourceRef>;project?:boolean;catalog?:boolean;editions?:VersionEdition[]|(()=>VersionEdition[]);initialEdition?:()=>VersionEdition;chooseFamily?:(family:string)=>void};
 const editionOptions:VersionEdition[]=['java','bedrock','netease'];
 const editionName=(edition:VersionEdition)=>t(edition==='netease'?'graph.edition.netease':`model.edition.${edition}`);
 const channelName=(channel:string,edition:string)=>t(`graph.channel.${channel==='release'&&edition==='bedrock'?'stable':channel==='pre-release'?'pre':channel}`);
@@ -715,7 +715,8 @@ function pickerVersionLabel(id:string){
   return row?catalogVersionLabel(row.ref,row):versionText(id);
 }
 async function loadVersionCatalog(edition:VersionEdition,refresh=false,requestId?:string){
-  const result=await request<{versions:CatalogSourceRow[];offline:boolean}>('source:catalog',{edition,refresh,requestId});
+  const result=await request<{versions:CatalogSourceRow[];offline:boolean;latest?:{release:string}}>('source:catalog',{edition,refresh,requestId});
+  if(edition==='java'&&result.latest?.release)latest=result.latest.release;
   const versions=edition==='java'?result.versions.filter(row=>['release','snapshot','pre-release','rc'].includes(row.ref.channel)):result.versions;
   for(const row of versions)pickerSources.set(catalogId(row.ref,row.key),row);
   cachedCatalogRows.set(edition,versions.filter(row=>row.cached));
@@ -844,12 +845,24 @@ function renderReleaseActions(){
   if(derive.disabled)derive.title=t('project.deriveVersionUnavailable');
   releaseActions.append(label,blank,derive);
 }
-function renderPicker(){const menu=releaseMenu;if(!menu)return;const matches=menu.ids().filter(id=>
-  (!menu.catalog||versionEdition(id)===pickerEdition)&&releaseMatches([pickerVersionLabel(id)],search.value).length);
-const versionGroup=(id:string)=>{const ref=pickerSources.get(id)?.ref;return menu.catalog&&ref&&pickerEdition!=='netease'?
+function renderPicker(){const menu=releaseMenu;if(!menu)return;
+const label=(id:string)=>menu.label?.(id)??menu.local?.get(id)?.gameVersion??pickerVersionLabel(id);
+const matches=menu.ids().filter(id=>
+  (!menu.catalog||(menu.local?.get(id)?.edition??versionEdition(id))===pickerEdition)&&releaseMatches([label(id)],search.value).length);
+const versionGroup=(id:string)=>{const ref=pickerSources.get(id)?.ref??menu.local?.get(id);return menu.catalog&&ref&&pickerEdition!=='netease'?
   channelName(ref.channel,pickerEdition):group(versionText(id));};
 const groups=[...new Set(matches.map(versionGroup))];if(!groups.includes(family))family=groups[0]||'';
-const right=()=>{versions.replaceChildren(...matches.filter(id=>versionGroup(id)===family).map(id=>{const button=option((menu.label?.(id)??pickerVersionLabel(id))+(menu.badge?.(id)??''),id===(pendingVersion||trigger.value),()=>menu.choose(id));button.value=id;if(menu.status&&versionEdition(id)==='java')markVersion(button,versionText(id));return button;}));versions.scrollTop=0;if(!matches.length){versions.textContent=t(menu.catalog&&pickerEdition==='netease'?'graph.configureNetease':'project.noMatchingVersions');if(menu.catalog&&pickerEdition==='netease')versions.append(option(t('graph.versionSources'),false,()=>{closePicker();openSourceCenter('netease');}));}};
+const right=()=>{versions.replaceChildren(...matches.filter(id=>versionGroup(id)===family).map(id=>{
+  const button=option(label(id)+(menu.badge?.(id)??''),id===(pendingVersion||trigger.value),()=>menu.choose(id));
+  button.value=id;
+  if(menu.local){
+    const row=pickerSources.get(id),cached=menu.local.has(id)||row?.cached;
+    const hint=document.createElement('small');
+    hint.textContent=cached?t('downloaded'):pickerEdition==='java'?availability(id):t(row?.downloadable?'settings.clients.notDownloaded':'graph.unavailable');
+    button.classList.toggle('uncached',!cached);button.append(hint);
+  }else if(menu.status&&versionEdition(id)==='java')markVersion(button,versionText(id));
+  return button;
+}));versions.scrollTop=0;if(!matches.length){versions.textContent=t(menu.catalog&&pickerEdition==='netease'?'graph.configureNetease':'project.noMatchingVersions');if(menu.catalog&&pickerEdition==='netease')versions.append(option(t('graph.versionSources'),false,()=>{closePicker();openSourceCenter('netease');}));}};
  families.replaceChildren(...groups.map(name=>{const activate=()=>{clearTimeout(timer);family=name;for(const child of Array.from(families.children))child.setAttribute('aria-pressed',String(child.textContent===name));right();};const button=option(name,name===family,activate);button.onpointerenter=event=>{clearTimeout(timer);const edge=versions.getBoundingClientRect(),distance=edge.left-lastPoint.x,progress=distance>0?(event.clientX-lastPoint.x)/distance:0;const safe=progress>0&&progress<=1&&event.clientY>=lastPoint.y+(edge.top-lastPoint.y)*progress&&event.clientY<=lastPoint.y+(edge.bottom-lastPoint.y)*progress;timer=window.setTimeout(activate,safe?350:100);};return button;}));right();place();}
 function bindRelease(id:string,menu:ReleaseMenu){
   const button=element<HTMLButtonElement>(id);
@@ -861,6 +874,8 @@ function bindRelease(id:string,menu:ReleaseMenu){
     if(editions&&!editions.includes(pickerEdition))pickerEdition=editions[0];
     (button.closest('dialog')??document.body).append(picker);
     picker.hidden=false;trigger.setAttribute('aria-expanded','true');search.value='';family=group(trigger.value);
+    const selectedRef=menu.local?.get(trigger.value)??pickerSources.get(trigger.value)?.ref;
+    if(menu.catalog&&selectedRef&&pickerEdition!=='netease')family=channelName(selectedRef.channel,pickerEdition);
     renderReleaseModes();renderReleaseActions();renderPicker();
     if(menu.catalog)loadPickerEdition();
     families.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});search.focus({preventScroll:true});
@@ -869,7 +884,12 @@ function bindRelease(id:string,menu:ReleaseMenu){
 function loadPickerEdition(){
   const edition=pickerEdition;
   void versionCatalog(edition).then(()=>{if(!picker.hidden&&pickerEdition===edition)renderPicker();})
-    .catch(error=>{if(!picker.hidden&&pickerEdition===edition)versions.textContent=String(error);});
+    .catch(error=>{
+      if(picker.hidden||pickerEdition!==edition)return;
+      if(releaseMenu?.local&&Array.from(releaseMenu.local.values()).some(ref=>ref.edition===edition)){
+        renderPicker();text('notice',String(error));
+      }else versions.textContent=String(error);
+    });
 }
 function renderReleaseModes(){
   releaseModes.hidden=!releaseMenu?.project||!!current?.legacy;
@@ -2006,8 +2026,7 @@ function openResourceTabMenu(target:WorkbenchDock.Tab){
     ['resource.browserTemplate',()=>addResourceTab('template','missing',target.id)],
     ['resource.browserTemplateFull',()=>addResourceTab('template','full',target.id)]
   ]:[
-    ['downloaded',openDownloadedMenu],
-    ['available',()=>element('browse-version').click()],
+    ['graph.chooseVersion',()=>element('browse-version').click()],
     ['resource.templateDirectory',()=>element('browse-directory').click()],
     ['resource.templateArchive',()=>element('browse-archive').click()]
   ],true);
@@ -3072,39 +3091,23 @@ element('template-settings-save').onclick=async()=>{
 };
 type BrowseSource={id:string;name:string;keys:string[];roots?:string[];root?:string|null};
 const browseRoot=element<HTMLSelectElement>('browse-root');
-const downloadedSelect=element<HTMLSelectElement>('browse-downloaded');
+const browseVersion=element<HTMLButtonElement>('browse-version');
 const downloadedRefs=new Map<string,CatalogSourceRef>();
 let downloadedRequest=0;
-function openDownloadedMenu(){
-  downloadedSelect.parentElement?.querySelector<HTMLButtonElement>('.c-select-trigger')?.click();
-}
 async function refreshBrowseDownloads(){
   const sequence=++downloadedRequest;
   const editions=['java','bedrock'] as const;
   const results=await Promise.allSettled(editions.map(edition=>request<CatalogSourceRef[]>('source:downloaded',edition)));
   if(sequence!==downloadedRequest||current)return;
   downloadedRefs.clear();
-  const options:HTMLOptionElement[]=[];
   for(const result of results){
     if(result.status==='rejected'){text('notice',String(result.reason));continue;}
     for(const ref of result.value){
-      const id=catalogSourceIdentity(ref);
-      downloadedRefs.set(id,ref);
-      options.push(new Option(editionName(ref.edition)+' · '+ref.gameVersion,id));
+      downloadedRefs.set(catalogId(ref),ref);
     }
   }
-  const prompt=new Option(t(options.length?'downloaded':'settings.clients.noCached'),'');
-  prompt.disabled=true;
-  downloadedSelect.replaceChildren(prompt,...options);
-  downloadedSelect.value='';
-  downloadedSelect.disabled=!options.length;
-  window.uiDropdown.sync(downloadedSelect);
+  if(!picker.hidden&&trigger===browseVersion)renderPicker();
 }
-downloadedSelect.onchange=()=>{
-  const ref=downloadedRefs.get(downloadedSelect.value);
-  downloadedSelect.value='';window.uiDropdown.sync(downloadedSelect);
-  if(ref)void task(()=>browseSource('official',ref));
-};
 const browseSources=new Map<string,BrowseSource>();
 const browsePanels=new Map<string,ReturnType<typeof ResourceBrowser.create>>();
 let activeBrowseTab:WorkbenchDock.Tab|undefined;
@@ -3114,7 +3117,10 @@ function releaseBrowseSource(id:string){
 function syncBrowseSource(tab:WorkbenchDock.Tab){
   activeBrowseTab=tab;
   const source=browseSources.get(tab.state.sourceId);
-  text('browse-name',source?.name??'');
+  const ref=tab.state.officialRef as CatalogSourceRef|undefined;
+  setReleaseButton(browseVersion,tab.state.versionId??'');
+  if(ref)text('browse-version',catalogVersionLabel(ref)+' ▾');
+  text('browse-name',ref?'':source?.name??'');
   browseRoot.replaceChildren(...(source?.roots??[]).map(root=>new Option(root||'/',root)));
   element('browse-root-field').hidden=browseRoot.options.length<2;
   if(source?.root===null){
@@ -3159,15 +3165,13 @@ function createBrowsePanel(tab:WorkbenchDock.Tab){
     rootPath:source?.name??t('resource.browserTemplateFull'),
     emptyState:source?.keys.length?undefined:source?{message:t('resource.templateAssetsRoot')}:{
       message:t('resource.templateOfficialVersion'),actionLabel:t('graph.chooseVersion'),
-      action:()=>{syncBrowseSource(tab);if(downloadedRefs.size)openDownloadedMenu();else element('browse-version').click();}
+      action:()=>{syncBrowseSource(tab);browseVersion.click();}
     }
   });
   return host;
 }
 function mountBrowseDock(){
-  downloadedSelect.replaceChildren(new Option(t('graph.loading'),''));
-  downloadedSelect.disabled=true;
-  window.uiDropdown.enhance(downloadedSelect);window.uiDropdown.enhance(browseRoot);
+  window.uiDropdown.enhance(browseRoot);
   const blank=()=>({id:crypto.randomUUID(),kind:'browse',state:{}});
   const layout=(tabs:WorkbenchDock.Tab[]):WorkbenchDock.Node=>({axis:'x',ratio:.73,first:{tabs},second:{tabs:[{id:'inspector',kind:'inspector'}]}});
   resourceDock=WorkbenchDock.mount(resourceDockHost,{
@@ -3195,22 +3199,28 @@ function mountBrowseDock(){
   });
   activateBrowseTab(resourceDock.tabs()[0]);
 }
-async function browseSource(kind:string,ref?:CatalogSourceRef){
+async function browseSource(kind:string,ref?:CatalogSourceRef,versionId?:string){
   const target=activeBrowseTab,dock=resourceDock;
   if(!target||!dock||current)return;
   const source=await request<BrowseSource|null>('source:browse',{kind,ref,sourceId:target.state.sourceId,root:kind==='root'?browseRoot.value:undefined});
   if(!source)return;
   browseSources.set(source.id,source);
   if(current||resourceDock!==dock||!dock.tabs().includes(target)){releaseBrowseSource(source.id);return;}
-  const tab={id:crypto.randomUUID(),kind:'browse',state:{sourceId:source.id}};
+  const tab={id:crypto.randomUUID(),kind:'browse',state:{sourceId:source.id,
+    officialRef:kind==='root'?target.state.officialRef:ref,versionId:kind==='root'?target.state.versionId:versionId}};
   const added=kind==='root'||!target.state.sourceId?dock.replaceTab(target.id,tab):dock.add(tab,target.id);
   if(!added){releaseBrowseSource(source.id);throw new Error(t('resource.browserTabLimit'));}
 }
-bindRelease('browse-version',{catalog:true,ids:()=>Array.from(pickerSources.keys()),initialEdition:()=>'java',
+bindRelease('browse-version',{catalog:true,local:downloadedRefs,
+  ids:()=>[...new Set([...pickerSources.keys(),...downloadedRefs.keys()])],
+  initialEdition:()=>sourceEditionOf(activeBrowseTab?.state.officialRef),
+  badge:id=>id===latest?t('project.latestBadge'):'',
   choose:id=>finishRelease(()=>void task(async()=>{
+    const local=downloadedRefs.get(id);
+    if(local)return browseSource('official',local,id);
     const row=pickerSources.get(id);
     const ready=row&&await ensureVersionSource(row);
-    if(ready){await browseSource('official',ready.ref);void refreshBrowseDownloads();}
+    if(ready){await browseSource('official',ready.ref,id);void refreshBrowseDownloads();}
   }))});
 for(const kind of ['archive','directory'])element('browse-'+kind).onclick=()=>void task(()=>browseSource(kind));
 browseRoot.onchange=()=>void task(()=>browseSource('root'));

@@ -559,7 +559,7 @@ test('模板设置保存时阻止关闭，迟到的结果及错误归属原草�
       refreshConfiguredTemplates:()=>calls.push('refresh'),renderTemplateSettings:()=>calls.push('render'),text:()=>calls.push('status')
     };
     evaluate(`${between(app,'function lockDialogControls','async function openResourceOperation')}
-      ${between(app,"templateDialog.addEventListener('close'",'function render(){')}`,context);
+      ${between(app,"templateDialog.addEventListener('close'",'type BrowseSource=')}`,context);
     templateDialog.showModal();
     const saving=buttons[2].onclick();
     assert(buttons.every(button=>button.disabled));

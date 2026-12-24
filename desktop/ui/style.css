@@ -450,7 +450,7 @@ input[type=checkbox]{accent-color:var(--accent);cursor:pointer;margin:0}
   display:flex;align-items:center;justify-content:space-between;padding:var(--form-padding);gap:var(--page-gap);flex-wrap:wrap;
 }
 #browse-tools{justify-content:flex-start;gap:var(--label-gap)}
-#browse-tools .c-select-trigger{width:clamp(170px,18vw,280px)}
+#browse-version,#browse-tools .c-select-trigger{width:clamp(170px,18vw,280px)}
 #browse-name{min-width:0;flex:1 1 120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .toolbar-left,.toolbar-mid,.toolbar-right{display:flex;align-items:center;gap:var(--label-gap);flex-wrap:wrap;min-width:0}
 .toolbar-mid{flex:1 0 auto;max-width:460px}
