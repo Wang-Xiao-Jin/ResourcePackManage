@@ -7,9 +7,11 @@ description: 维护 ResourcePackManage 的 Electron 工作台、资源包兼容�
 
 ## 工作台开发
 
-- 优化体验时在后台主动试用，反复测试与调整，只把确实无法自行决定的问题留到最终汇报。
+以下针对 `desktop/` 下的 Electron 工作台。根目录 Tauri 应用的[技术方案](../../technology-and-release.md)单独维护。
+
+- 只在确需且获准时后台试用受影响的交互，已有有效结论就停止。
 - 资源包规范参考中文 Minecraft Wiki《资源包》，版本差异同时对照 Minecraft 官方更新说明。原版文本格式化参考中文 Minecraft Wiki《格式化代码》。
-- 从仓库根目录执行构建 `npm --prefix desktop run build`，执行测试 `npm --prefix desktop test`。
+- 构建和测试按需选择。根目录命令分别为 npm --prefix desktop run build 和 npm --prefix desktop test。发布见下节。
 
 ## 升版、打包与同步
 

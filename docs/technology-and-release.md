@@ -1,4 +1,6 @@
-# Minecraft Java 版资源包工作台 · 技术选型与发布方案
+# 根目录 Tauri 应用 · 技术选型与发布方案
+
+本页仅描述根目录应用。当前主开发目标是 [Electron 工作台](../desktop/README.md)，升版与发布见[工作台与发版](skills/resourcepack-workbench/SKILL.md)。
 
 所属工作：桌面架构与发布规划。状态：选型已定，安装、转换和游戏行为待实测。来源：项目方案及下列公开资料。更新日期：2026-11-28。产品行为与阶段验收见[产品与开发计划](product-roadmap.md)。
 
