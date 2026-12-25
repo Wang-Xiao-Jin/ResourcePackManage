@@ -6,12 +6,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Wang-Xiao-Jing/ResourcePackManage.git",
+    "url": "https://github.com/Wang-Xiao-Jin/ResourcePackManage.git",
     "directory": "desktop"
   },
-  "homepage": "https://github.com/Wang-Xiao-Jing/ResourcePackManage#readme",
+  "homepage": "https://github.com/Wang-Xiao-Jin/ResourcePackManage#readme",
   "bugs": {
-    "url": "https://github.com/Wang-Xiao-Jing/ResourcePackManage/issues"
+    "url": "https://github.com/Wang-Xiao-Jin/ResourcePackManage/issues"
   },
   "keywords": [
     "minecraft",
