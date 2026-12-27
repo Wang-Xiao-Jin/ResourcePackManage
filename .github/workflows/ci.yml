@@ -12,8 +12,32 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whether changes affect the workbench
+        id: changes
+        if: github.event_name == 'pull_request' || (github.ref_type == 'branch' && !github.event.forced && !github.event.deleted)
+        shell: bash
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          # Compare the entire push or merged PR. Missing history and empty changes still build.
+          if git merge-base --is-ancestor "$BASE" HEAD 2>/dev/null &&
+             git diff --quiet --no-renames "$BASE" HEAD -- . \
+               ':(exclude)README.md' ':(exclude)README_EN.md' ':(exclude)CONTRIBUTING.md' \
+               ':(exclude)AGENTS.md' ':(exclude)design.md' ':(exclude)desktop/README.md' \
+               ':(exclude,glob)docs/**/*.md' \
+               ':(exclude).github/ISSUE_TEMPLATE/' ':(exclude).github/PULL_REQUEST_TEMPLATE.md' \
+               ':(exclude)src/' ':(exclude)src-tauri/src/' &&
+             changed_files=$(git diff --name-only --no-renames "$BASE" HEAD) &&
+             [[ -n "$changed_files" ]]; then
+            echo 'Only Tauri sources, documentation or contribution templates changed. Skipping desktop build and tests.'
+            echo 'skip_build=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Node.js
+        if: steps.changes.outputs.skip_build != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -21,10 +45,13 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
 
       - name: Install dependencies
+        if: steps.changes.outputs.skip_build != 'true'
         run: npm --prefix desktop ci
 
       - name: Build desktop UI
+        if: steps.changes.outputs.skip_build != 'true'
         run: npm --prefix desktop run build
 
       - name: Run unit tests
+        if: steps.changes.outputs.skip_build != 'true'
         run: npm --prefix desktop test

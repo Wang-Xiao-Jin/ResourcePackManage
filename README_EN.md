@@ -70,7 +70,7 @@ ResourcePackManage/
 
 ## Contributing
 
-Bug reports, feature suggestions, and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and ensure the build and tests pass locally before submitting.
+Bug reports, feature suggestions, and pull requests are welcome. During development, focus on the affected behavior. Before opening a pull request or releasing the workbench, run the local build and full unit test suite in the [contribution guide](CONTRIBUTING.md).
 
 ## Acknowledgements & Disclaimer
 

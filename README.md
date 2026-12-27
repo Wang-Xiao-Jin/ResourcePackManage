@@ -70,7 +70,7 @@ ResourcePackManage/
 
 ## 参与贡献
 
-欢迎提交 Issue 反馈问题、提出建议或发起 Pull Request。提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 并确保本地构建与测试通过。
+欢迎提交 Issue 反馈问题、提出建议或发起 Pull Request。日常开发按改动范围验证。发起 PR 或发布工作台前，请按[贡献指南](CONTRIBUTING.md)完成本地构建和全量单元测试。
 
 ## 致谢与免责声明
 
